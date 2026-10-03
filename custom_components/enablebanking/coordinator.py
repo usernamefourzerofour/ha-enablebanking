@@ -61,6 +61,7 @@ from .errors import (
 )
 from .jwt_helper import jwt_seconds_remaining, mint_jwt
 from .models import AccountBalance, EnableBankingData
+from .transactions import CONF_TRANSACTIONS, TransactionArchive
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,9 +87,11 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
             hass,
             _LOGGER,
             name=DOMAIN,
+            config_entry=entry,
             update_interval=None,  # scheduled polling > we drive refresh ourselves
         )
         self.client = client
+        self.transactions = TransactionArchive(hass, entry.entry_id)
         self.last_refresh: datetime | None = None
         self.last_error: str = ""
         self._warned_expiry = False
@@ -186,6 +189,7 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
         Call this once in ``async_setup_entry`` before forwarding platforms.
         """
         stored = await self._store.async_load() or {}
+        await self.transactions.async_load()
         # The stored key is ignored on purpose: which key an entry belongs
         # under is re-derived below (stable_id, or uid for pre-0.6.5 files).
         for raw in (stored.get("accounts") or {}).values():
@@ -338,6 +342,14 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
                 self._legacy_by_uid.pop(adopted, None)
 
         await self._save_cache()
+
+        if self.config_entry.options.get(CONF_TRANSACTIONS, False):
+            try:
+                await self.transactions.async_sync(self.client, now)
+            except (EnableBankingAuthenticationError, EnableBankingSessionError):
+                self.config_entry.async_start_reauth(self.hass)
+            except (OSError, ValueError):
+                _LOGGER.error("Could not save or load the transaction archive")
 
         consent_expires_at = self._parse_consent_expires()
         self._maybe_warn_expiry(consent_expires_at)

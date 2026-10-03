@@ -3,5 +3,85 @@ refresh:
   description: >-
     Force an immediate balance poll for all Enable Banking accounts, bypassing
     the fixed 10:00/14:00/18:00/22:00 schedule. Useful for debugging a freshly
-    added bank. Still counts against the bank's PSD2 rate limit (typically 4
+    added bank. Also fetches transactions if enabled and due. Still counts against the bank's PSD2 rate limit (typically 4
     polls per day per account).
+
+get_transactions:
+  name: Get stored transactions
+  description: >-
+    Read transactions from the local archive without contacting the bank.
+    Administrator only. Returns a paginated response with sync status per account.
+    Account IDs are stable IDs shown on the balance sensors.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: enablebanking
+    date_from:
+      required: true
+      selector:
+        date:
+    date_to:
+      required: true
+      selector:
+        date:
+    include_pending:
+      default: false
+      description: Include current pending/held transactions; undated reservations are also included.
+      selector:
+        boolean:
+    account_id:
+      description: Optional stable account ID; leave empty for all archived accounts.
+      selector:
+        text:
+    offset:
+      default: 0
+      selector:
+        number:
+          min: 0
+          mode: box
+    limit:
+      default: 100
+      selector:
+        number:
+          min: 1
+          max: 1000
+          mode: box
+
+export_transactions:
+  name: Export stored transactions to CSV
+  description: >-
+    Create a private CSV in config/enablebanking_exports and return its path,
+    row count and sync status. No bank calls. Administrator only. Both dates
+    are inclusive. The export is not an official bank statement.
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: enablebanking
+    date_from:
+      required: true
+      selector:
+        date:
+    date_to:
+      required: true
+      selector:
+        date:
+    include_pending:
+      default: false
+      description: Include current pending/held transactions; undated reservations are also included.
+      selector:
+        boolean:
+    account_id:
+      description: Optional stable account ID; leave empty for all archived accounts.
+      selector:
+        text:
+    allow_stale:
+      default: false
+      description: >-
+        Explicitly allow export after a failed sync, when older than 48 hours,
+        or when some of the requested period has not been fetched.
+      selector:
+        boolean:

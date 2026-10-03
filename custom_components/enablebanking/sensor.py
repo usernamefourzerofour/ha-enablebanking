@@ -263,6 +263,8 @@ class EnableBankingBalanceSensor(EnableBankingEntity, SensorEntity):
             account.last_polled_at.isoformat() if account.last_polled_at else None
         )
         attrs["last_error"] = self.coordinator.last_error
+        attrs["account_id"] = self._stable_id
+        attrs.update(self.coordinator.transactions.status(self._stable_id))
         attrs["stale"] = _is_stale(account, self.coordinator.update_interval)
 
         data = self.coordinator.data

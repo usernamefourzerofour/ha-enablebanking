@@ -1,12 +1,14 @@
 {
   "domain": "enablebanking",
   "name": "Enable Banking",
-  "codeowners": ["@SurfHost"],
+  "codeowners": [
+    "@usernamefourzerofour"
+  ],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/SurfHost/ha-enablebanking",
+  "documentation": "https://github.com/usernamefourzerofour/ha-enablebanking",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/SurfHost/ha-enablebanking/issues",
+  "issue_tracker": "https://github.com/usernamefourzerofour/ha-enablebanking/issues",
   "requirements": [],
-  "version": "0.6.11"
+  "version": "0.7.0b1"
 }

@@ -1,0 +1,174 @@
+# Transactions and reservations
+
+This extension adds a private local transaction archive and CSV export to the
+upstream Enable Banking integration. It uses only Account Information endpoints;
+it does not implement payments. It has been tested with mocked bank responses in
+Home Assistant, not yet against a live Sydbank account.
+
+## Install and enable
+
+1. Back up Home Assistant. Install `https://github.com/usernamefourzerofour/ha-enablebanking` through HACS as a custom Integration
+   repository once published, or copy `custom_components/enablebanking` from this
+   checkout to your HA configuration's `custom_components` directory. Replace the
+   existing integration folder; both versions use the same `enablebanking` domain
+   and cannot run alongside one another. Restart HA.
+2. Add your bank using the existing setup flow. For Enable Banking's personal
+   production access, first link your own accounts to your application using
+   **Activate by linking accounts** in its control panel.
+3. Under **Settings → Devices & services → Enable Banking**, open the bank entry's
+   **Configure** options and enable **Store transactions and reservations locally**.
+4. Collection begins at the next scheduled poll (or a startup catch-up when due).
+   For a first test, `enablebanking.refresh` requests a balance refresh and checks
+   whether a transaction fetch is due. It does not bypass transaction backoff.
+5. Balance sensors expose the stable `account_id`, `transactions_count`,
+   `pending_transactions_count`, `transactions_last_sync`, and
+   `transactions_last_error`. Counts describe the archive, not the selected month.
+   There are no transaction texts or full transaction lists in sensor attributes.
+
+An existing bank consent may need reauthorisation if it permits balances but not
+transactions. Enable Banking's private key and application ID are reused.
+
+## Read records in an automation or Developer tools → Actions
+
+Select your bank using the config-entry selector. The optional `account_id` is
+**the stable ID on the balance sensor**, not the temporary API account UID or IBAN.
+Omit it to query all archived accounts for that bank entry.
+
+```yaml
+action: enablebanking.get_transactions
+data:
+  config_entry_id: YOUR_CONFIG_ENTRY_ID
+  date_from: "2026-10-01"
+  date_to: "2026-10-31"
+  include_pending: true
+  limit: 100
+  offset: 0
+response_variable: bank_transactions
+```
+
+The response contains `transactions`, the total `count`, `next_offset`, and
+per-account sync status under `accounts`. Pass `next_offset` as `offset` for the
+next page; a null value means there are no more pages. This action reads local
+data only. Both new actions require an administrator when invoked by a user;
+Home Assistant automations can also call them.
+
+Dates are inclusive. `BOOK` means booked, `PDNG` means pending, and `HOLD` means a
+hold/reservation. Booked dates fall back to value date, then transaction date,
+with the choice identified by `date_basis`. A booked item without any date fails
+the account sync rather than being silently discarded.
+
+With `include_pending: true`, current reservations dated within the period are
+included, as are **undated current reservations** (empty date, `date_basis: unknown`).
+Reservations are today's snapshot, not a reconstruction of reservations that
+existed during a historical period. Leave this option off for monthly statements.
+
+## Export a period as CSV
+
+```yaml
+action: enablebanking.export_transactions
+data:
+  config_entry_id: YOUR_CONFIG_ENTRY_ID
+  date_from: "2026-09-01"
+  date_to: "2026-09-30"
+  include_pending: false
+response_variable: bank_export
+```
+
+The response returns `path`, `count`, and per-account status. The file is saved
+under `<HA config>/enablebanking_exports/transactions_<random>.csv`. No files are
+served through `/local` or placed in `www`. CSV uses UTF-8 with BOM, semicolons,
+quoted fields, decimal points, signed amounts (negative = debit), and a status
+column. Money is represented using decimal arithmetic, without float rounding.
+Untrusted text starting with spreadsheet formula characters is escaped.
+
+Exports normally refuse stale data (over 48 hours), a failed last sync, or a range
+outside the requested history. `allow_stale: true` explicitly overrides that check
+and the response still reports the problem. **`range_requested` is not a guarantee
+of completeness:** a bank can silently limit historical data. Check the first
+export against your bank before relying on it. This CSV is not the bank's official
+PDF statement. Empty successful periods produce a header-only file.
+
+Example monthly automation, with enough delay for late bookings:
+
+```yaml
+alias: Export previous month's bank transactions
+triggers:
+  - trigger: time
+    at: "23:00:00"
+conditions:
+  - condition: template
+    value_template: "{{ now().day == 3 }}"
+actions:
+  - action: enablebanking.export_transactions
+    data:
+      config_entry_id: YOUR_CONFIG_ENTRY_ID
+      date_from: >-
+        {{ (now().replace(day=1) - timedelta(days=1)).strftime('%Y-%m-01') }}
+      date_to: >-
+        {{ (now().replace(day=1) - timedelta(days=1)).strftime('%Y-%m-%d') }}
+      include_pending: false
+    response_variable: bank_export
+  # A separate, configured mail/file-delivery solution can consume bank_export.path.
+mode: single
+```
+
+Email delivery and PDF rendering are not implemented by this extension. The CSV
+path lets a separately configured file-delivery system handle that step. These
+examples do not schedule anything until you add them to your own HA instance.
+
+## Storage, synchronisation and limitations
+
+- Transactions are opt-in. The first request covers 90 calendar days including
+  today; the bank may return less. No automatic request for older history is made.
+- Further requests start 14 days before the last successful sync and end today
+  (API dates use UTC). This overlaps recent history and catches up after downtime;
+  it does not detect corrections older than that overlap.
+- Sync runs with the existing scheduled balance polls. Normally there is at least
+  a four-hour gap and no more than four transaction fetch attempts per rolling
+  24 hours per account. A new consent can retry sooner within the four-attempt cap.
+  Attempts and backoff are persisted across restarts. Pagination can consume extra
+  bank requests; the bank's rate limit still applies. No immediate automatic retries.
+- All pages must be fetched and validated before an account snapshot is committed.
+  Rate limits, malformed pages, repeated cursors, and network errors keep its last
+  complete snapshot and timestamp. Other accounts can still synchronise. A failed
+  disk write prevents reporting a new successful archive state.
+- History is keyed by the bank account's `identification_hash` and transaction
+  `entry_reference`. The API's `transaction_id` can change on every request and is
+  **never** used for deduplication. If the bank omits the account hash, upstream
+  falls back to the session UID; such an account cannot reliably retain identity
+  across reauthorisation and may appear as a separate archive.
+- Without `entry_reference`, booked transactions are reconciled as a multiset in
+  each complete fetched window, preserving two otherwise identical purchases.
+  Bank date changes crossing the window boundary cannot be reconciled reliably.
+  This limitation is preferable to guessing that two equal purchases are one.
+- Current `PDNG`/`HOLD` rows are replaced after a successful full fetch. Vanished
+  reservations are removed, and a reference already booked is excluded from the
+  pending snapshot. Without stable references, no fuzzy matching is attempted;
+  a bank may briefly return both representations. The pending snapshot covers
+  what the bank returns for the requested period, not guaranteed all active holds.
+- The archive uses Home Assistant `Store` at
+  `.storage/enablebanking.<entry_id>.transactions`, private file permissions and
+  atomic writes. It is not encrypted by the integration. HA backups containing the
+  configuration include sensitive banking data and access credentials.
+- Booked history is retained without automatic expiry. Disabling collection keeps
+  history; removing the bank entry deletes its transaction archive. CSV files are
+  retained until you delete them. Re-enabling continues from the last successful sync.
+- Full transaction payloads, JWTs, and API response bodies are not logged. Service
+  responses can still appear in automation traces; use the export action when only
+  a filename is needed.
+
+## Development and checks
+
+```sh
+uv sync --extra dev
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest -q
+```
+
+The tests cover API pagination and failures; decimal/sign handling; repeated
+fetches and identical purchases; reservation-to-booked transitions; persistent
+storage, quota and reauthorisation; CSV encoding and path safety; HA action
+schemas, administrator permissions, stale-export checks, opt-in and unload.
+No real bank credentials or real transaction records are used by the test suite.

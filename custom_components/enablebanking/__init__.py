@@ -14,6 +14,8 @@ from homeassistant.helpers.event import async_call_later
 from .api import EnableBankingClient
 from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
+from .transaction_services import SERVICES, async_register_transaction_services
+from .transactions import TransactionArchive
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -71,6 +73,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry
     entry.runtime_data = coordinator
 
     _register_services(hass)
+    async_register_transaction_services(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -103,4 +106,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        del entry.runtime_data
+        if not any(
+            getattr(other, "runtime_data", None) is not None
+            for other in hass.config_entries.async_entries(DOMAIN)
+        ):
+            for service in (SERVICE_REFRESH, *SERVICES):
+                if hass.services.has_service(DOMAIN, service):
+                    hass.services.async_remove(DOMAIN, service)
+    return unloaded
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> None:
+    """Deleting a bank entry deletes its private transaction archive, not exports."""
+    await TransactionArchive(hass, entry.entry_id).async_remove()

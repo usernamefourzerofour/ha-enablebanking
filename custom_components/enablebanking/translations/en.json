@@ -71,5 +71,16 @@
         "name": "Balance"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Transaction archive",
+        "description": "Store booked transactions and current reservations locally. Fetches up to 90 days initially, then at scheduled polls with a 14-day overlap (at most four attempts per 24 hours). Disabling pauses collection but keeps history. Removing this bank entry deletes its archive; CSV exports remain.",
+        "data": {
+          "transactions_enabled": "Store transactions and reservations locally"
+        }
+      }
+    }
   }
 }

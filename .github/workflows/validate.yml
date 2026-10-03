@@ -63,8 +63,8 @@ jobs:
       - name: mypy
         run: uv run mypy
 
-  # No pytest job: this repo ships no tests/ directory yet. Adding an empty pytest run
-  # would report green while proving nothing, so the job appears once real tests do.
+      - name: Transaction and Home Assistant tests
+        run: uv run pytest -q
 
   release-gate:
     # Tag pushes only. Without this check a tag can advertise one version while the

@@ -14,6 +14,7 @@ Endpoints implemented:
     POST /sessions                        -> exchange auth code for session_id
     GET  /sessions/{session_id}           -> account list and session status
     GET  /accounts/{account_id}/balances  -> balance objects for one account
+    GET  /accounts/{account_id}/transactions -> all pages of transactions
 
 See https://enablebanking.com/docs/api/reference/ for the full surface.
 """
@@ -23,7 +24,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import aiohttp
@@ -61,6 +62,8 @@ class EnableBankingClient:
         self._session = session
         self._jwt = jwt
         self._session_id = session_id
+        # Refreshed from the live session, never from a persisted session UID.
+        self.current_accounts: dict[str, str] = {}
 
     @classmethod
     def for_config_flow(cls, session: aiohttp.ClientSession, jwt: str) -> EnableBankingClient:
@@ -112,7 +115,7 @@ class EnableBankingClient:
         json: dict[str, Any] | None = None,
     ) -> Any:
         url = f"{ENABLE_BANKING_API_URL}{path}"
-        _LOGGER.debug("Enable Banking request: %s %s", method, url)
+        _LOGGER.debug("Enable Banking request: %s", method)
         try:
             async with self._session.request(
                 method,
@@ -124,11 +127,9 @@ class EnableBankingClient:
             ) as response:
                 text = await response.text()
                 _LOGGER.debug(
-                    "Enable Banking response: HTTP %s for %s %s > body: %s",
+                    "Enable Banking response: HTTP %s for %s",
                     response.status,
                     method,
-                    url,
-                    text[:3000],
                 )
                 if response.status in (401, 403):
                     # An expired/revoked consent also surfaces as 401, but with
@@ -136,34 +137,61 @@ class EnableBankingClient:
                     # bad JWT. Classify it as such for accurate logs (both still
                     # trigger reauth in the coordinator).
                     if response.status == 401 and "EXPIRED_SESSION" in text:
-                        raise EnableBankingSessionError(f"Session expired (HTTP 401): {text[:200]}")
+                        raise EnableBankingSessionError("Session expired (HTTP 401)")
                     _LOGGER.error(
-                        "Enable Banking JWT rejected (HTTP %s). JWT info: %s. Response: %s",
+                        "Enable Banking JWT rejected (HTTP %s)",
                         response.status,
-                        self._jwt_debug_info(),
-                        text[:500],
                     )
                     raise EnableBankingAuthenticationError(
-                        f"Enable Banking rejected the JWT (HTTP {response.status}): {text[:200]}"
+                        f"Enable Banking rejected the JWT (HTTP {response.status})"
                     )
                 if response.status == 404:
-                    raise EnableBankingSessionError(f"Session not found or expired: {text}")
+                    raise EnableBankingSessionError("Session not found or expired")
                 if response.status == 429:
-                    raise EnableBankingRateLimitError(
-                        f"PSD2 rate limit exceeded at ASPSP: {text[:200]}"
-                    )
+                    raise EnableBankingRateLimitError("PSD2 rate limit exceeded at ASPSP")
                 if response.status >= 400:
-                    raise EnableBankingAPIError(
-                        f"Enable Banking HTTP {response.status}: {text[:200]}"
-                    )
+                    raise EnableBankingAPIError(f"Enable Banking HTTP {response.status}")
                 try:
                     return await response.json(content_type=None)
                 except (aiohttp.ContentTypeError, ValueError) as err:
-                    raise EnableBankingAPIError(
-                        f"Invalid JSON from Enable Banking: {text[:200]}"
-                    ) from err
+                    raise EnableBankingAPIError("Invalid JSON from Enable Banking") from err
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise EnableBankingConnectionError(f"Cannot connect to Enable Banking: {err}") from err
+            raise EnableBankingConnectionError("Cannot connect to Enable Banking") from err
+
+    async def async_get_transactions(
+        self, account_id: str, date_from: date, date_to: date
+    ) -> list[dict[str, Any]]:
+        """Fetch every page of transactions, or fail without a partial result.
+
+        ``entry_reference`` is stable; ``transaction_id`` is NOT a deduplication ID.
+        Continuation keys are opaque and valid only within the current session.
+        """
+        if date_from > date_to:
+            raise ValueError("date_from must not be after date_to")
+        params = {
+            "date_from": date_from.isoformat(),
+            "date_to": date_to.isoformat(),
+            "strategy": "default",
+        }
+        transactions: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for _ in range(1000):
+            data = await self._request(
+                "GET", f"/accounts/{account_id}/transactions", params=dict(params)
+            )
+            if not isinstance(data, dict) or not isinstance(data.get("transactions"), list):
+                raise EnableBankingAPIError("Malformed transactions response")
+            if any(not isinstance(row, dict) for row in data["transactions"]):
+                raise EnableBankingAPIError("Malformed transaction record")
+            transactions.extend(data["transactions"])
+            key = data.get("continuation_key")
+            if key is None or key == "":
+                return transactions
+            if not isinstance(key, str) or key in seen:
+                raise EnableBankingAPIError("Invalid or repeated transaction continuation key")
+            seen.add(key)
+            params["continuation_key"] = key
+        raise EnableBankingAPIError("Transaction pagination exceeded safety limit")
 
     # ------------------------------------------------------------------ #
     # ASPSP discovery                                                      #
@@ -316,7 +344,12 @@ class EnableBankingClient:
             session.get("status"),
         )
 
+        if session.get("status", "AUTHORIZED") != "AUTHORIZED":
+            raise EnableBankingSessionError("Session is not authorised")
         uids, metadata = _collect_accounts(session)
+        self.current_accounts = {
+            _account_stable_id(metadata.get(uid, {}), uid): uid for uid in uids
+        }
         _LOGGER.debug(
             "Resolved %d account uid(s); metadata entries: %d",
             len(uids),

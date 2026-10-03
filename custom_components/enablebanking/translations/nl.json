@@ -71,5 +71,16 @@
         "name": "Saldo"
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Transactiearchief",
+        "description": "Bewaar geboekte transacties en actuele reserveringen lokaal. Eerst maximaal 90 dagen, daarna op de geplande tijden met 14 dagen overlap (maximaal vier pogingen per 24 uur). Uitschakelen bewaart historie. Verwijderen van de bank wist het archief; CSV-bestanden blijven bestaan.",
+        "data": {
+          "transactions_enabled": "Transacties en reserveringen lokaal opslaan"
+        }
+      }
+    }
   }
 }
