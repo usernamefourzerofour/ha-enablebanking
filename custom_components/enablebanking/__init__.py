@@ -14,6 +14,7 @@ from homeassistant.helpers.event import async_call_later
 from .api import EnableBankingClient
 from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
+from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
 from .transaction_services import SERVICES, async_register_transaction_services
 from .transactions import TransactionArchive
 
@@ -44,6 +45,7 @@ def _register_services(hass: HomeAssistant) -> None:
             await coordinator.async_refresh()
 
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, _handle_refresh)
+    register_transaction_service(hass)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> bool:
@@ -113,7 +115,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
             getattr(other, "runtime_data", None) is not None
             for other in hass.config_entries.async_entries(DOMAIN)
         ):
-            for service in (SERVICE_REFRESH, *SERVICES):
+            for service in (SERVICE_REFRESH, SERVICE_GET_TRANSACTIONS, *SERVICES):
                 if hass.services.has_service(DOMAIN, service):
                     hass.services.async_remove(DOMAIN, service)
     return unloaded

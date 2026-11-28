@@ -42,7 +42,7 @@ def transaction(reference="bank-1", amount="425.50", direction="DBIT", status="B
 def client(rows):
     value = MagicMock()
     value.current_accounts = {"stable-account": "uid-1"}
-    value.async_get_transactions = AsyncMock(return_value=rows)
+    value.async_get_transactions_complete = AsyncMock(return_value=rows)
     return value
 
 
@@ -99,17 +99,17 @@ async def test_sync_restart_overlap_and_new_session(hass):
     bank = client([transaction()])
     archive = TransactionArchive(hass, "test-entry")
     await archive.async_sync(bank, NOW)
-    bank.async_get_transactions.assert_awaited_once_with("uid-1", date(2026, 7, 6), END)
+    bank.async_get_transactions_complete.assert_awaited_once_with("uid-1", date(2026, 7, 6), END)
     restored = TransactionArchive(hass, "test-entry")
     await restored.async_load()
     assert restored.query(START, END)["count"] == 1
     await restored.async_sync(bank, NOW + timedelta(hours=1))
-    assert bank.async_get_transactions.await_count == 1
+    assert bank.async_get_transactions_complete.await_count == 1
     # Same bank account, different consent UID, same history.
     bank.current_accounts = {"stable-account": "uid-2"}
     await restored.async_sync(bank, NOW + timedelta(hours=2))
     assert restored.query(START, END)["count"] == 1
-    bank.async_get_transactions.assert_awaited_with("uid-2", date(2026, 9, 19), END)
+    bank.async_get_transactions_complete.assert_awaited_with("uid-2", date(2026, 9, 19), END)
 
 
 async def test_pending_snapshot_becomes_booked_and_vanished_holds_disappear(hass):
@@ -118,7 +118,7 @@ async def test_pending_snapshot_becomes_booked_and_vanished_holds_disappear(hass
     await archive.async_sync(bank, NOW)
     assert archive.query(START, END)["count"] == 0
     assert archive.query(START, END, include_pending=True)["count"] == 2
-    bank.async_get_transactions.return_value = [transaction()]
+    bank.async_get_transactions_complete.return_value = [transaction()]
     await archive.async_sync(bank, NOW + timedelta(days=1))
     result = archive.query(START, END, include_pending=True)
     assert result["count"] == 1
@@ -138,7 +138,7 @@ async def test_failed_sync_preserves_history_pending_and_timestamp(hass, failure
     bank = client([transaction(), transaction("reservation", status="PDNG")])
     archive = TransactionArchive(hass, "fail-entry")
     await archive.async_sync(bank, NOW)
-    bank.async_get_transactions.side_effect = failure("sanitised error")
+    bank.async_get_transactions_complete.side_effect = failure("sanitised error")
     await archive.async_sync(bank, NOW + timedelta(days=1))
     assert archive.query(START, END, include_pending=True)["count"] == 2
     assert archive.status("stable-account")["transactions_last_sync"] == NOW.isoformat()
@@ -147,7 +147,7 @@ async def test_failed_sync_preserves_history_pending_and_timestamp(hass, failure
     restored = TransactionArchive(hass, "fail-entry")
     await restored.async_load()
     await restored.async_sync(bank, NOW + timedelta(days=1, hours=1))
-    assert bank.async_get_transactions.await_count == 2
+    assert bank.async_get_transactions_complete.await_count == 2
 
 
 async def test_bad_record_rolls_back_whole_account_and_other_account_continues(hass):
@@ -155,7 +155,7 @@ async def test_bad_record_rolls_back_whole_account_and_other_account_continues(h
     archive = TransactionArchive(hass, "partial-entry")
     await archive.async_sync(bank, NOW)
     bank.current_accounts["other-account"] = "uid-2"
-    bank.async_get_transactions.side_effect = [
+    bank.async_get_transactions_complete.side_effect = [
         [transaction("new"), transaction("broken", amount="bad")],
         [transaction()],
     ]
@@ -166,7 +166,7 @@ async def test_bad_record_rolls_back_whole_account_and_other_account_continues(h
 
 async def test_reauth_error_and_removal(hass):
     bank = client([])
-    bank.async_get_transactions.side_effect = EnableBankingAuthenticationError("expired")
+    bank.async_get_transactions_complete.side_effect = EnableBankingAuthenticationError("expired")
     archive = TransactionArchive(hass, "reauth-entry")
     with pytest.raises(EnableBankingAuthenticationError):
         await archive.async_sync(bank, NOW)
@@ -208,9 +208,9 @@ async def test_rolling_quota_survives_restart(hass):
     restored = TransactionArchive(hass, "quota")
     await restored.async_load()
     await restored.async_sync(bank, NOW + timedelta(hours=16))
-    assert bank.async_get_transactions.await_count == 4
+    assert bank.async_get_transactions_complete.await_count == 4
     await restored.async_sync(bank, NOW + timedelta(hours=24))
-    assert bank.async_get_transactions.await_count == 5
+    assert bank.async_get_transactions_complete.await_count == 5
 
 
 async def test_failed_disk_write_does_not_issue_bank_call(hass):
@@ -220,7 +220,7 @@ async def test_failed_disk_write_does_not_issue_bank_call(hass):
     bank = client([])
     with pytest.raises(OSError, match="persisted"):
         await archive.async_sync(bank, NOW)
-    bank.async_get_transactions.assert_not_awaited()
+    bank.async_get_transactions_complete.assert_not_awaited()
 
 
 async def test_repeated_pending_reference_is_not_counted_twice(hass):

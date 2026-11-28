@@ -5,7 +5,6 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
-import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -16,7 +15,13 @@ from .const import DOMAIN
 from .coordinator import EnableBankingCoordinator
 from .transactions import render_csv, write_csv
 
-SERVICES = ("get_transactions", "export_transactions")
+# Same import dance as config_flow.py: probatio from HA 2026.9, voluptuous before.
+try:
+    import probatio as vol
+except ImportError:
+    import voluptuous as vol  # type: ignore[no-redef]
+
+SERVICES = ("get_archived_transactions", "export_transactions")
 _BASE_SCHEMA = {
     vol.Required("config_entry_id"): cv.string,
     vol.Required("date_from"): cv.date,
@@ -53,7 +58,7 @@ def async_register_transaction_services(hass: HomeAssistant) -> None:
             last = dt_util.parse_datetime(status["transactions_last_sync"] or "")
             status["stale"] = last is None or now - last > timedelta(hours=48)
 
-        if call.service == "get_transactions":
+        if call.service == "get_archived_transactions":
             offset = call.data["offset"]
             limit = call.data["limit"]
             total = result["count"]
@@ -67,7 +72,7 @@ def async_register_transaction_services(hass: HomeAssistant) -> None:
         ):
             raise ServiceValidationError(
                 "Transactions are stale, failed to sync, or the requested range has not been "
-                "fetched. Check get_transactions, or explicitly set allow_stale: true."
+                "fetched. Check get_archived_transactions, or explicitly set allow_stale: true."
             )
         try:
             content = render_csv(result.pop("transactions"))
@@ -81,7 +86,7 @@ def async_register_transaction_services(hass: HomeAssistant) -> None:
     async_register_admin_service(
         hass,
         DOMAIN,
-        "get_transactions",
+        "get_archived_transactions",
         handle,
         schema=vol.Schema(
             {

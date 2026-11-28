@@ -26,7 +26,7 @@ def bank_entry(hass):
     entry.add_to_hass(hass)
     bank = MagicMock()
     bank.current_accounts = {"stable-account": "uid"}
-    bank.async_get_transactions = AsyncMock(
+    bank.async_get_transactions_complete = AsyncMock(
         return_value=[
             {
                 "entry_reference": "known",
@@ -57,7 +57,7 @@ async def test_query_export_and_no_extra_bank_calls(hass, bank_entry, tmp_path):
     await coordinator.transactions.async_sync(coordinator.client, NOW)
     result = await hass.services.async_call(
         "enablebanking",
-        "get_transactions",
+        "get_archived_transactions",
         request(bank_entry, limit=1),
         blocking=True,
         return_response=True,
@@ -79,7 +79,7 @@ async def test_query_export_and_no_extra_bank_calls(hass, bank_entry, tmp_path):
     assert exported["count"] == 1
     assert Path(exported["path"]).is_file()
     assert "transactions" not in exported
-    assert coordinator.client.async_get_transactions.await_count == 1
+    assert coordinator.client.async_get_transactions_complete.await_count == 1
 
 
 async def test_stale_export_requires_explicit_override(hass, bank_entry, tmp_path):
@@ -115,7 +115,7 @@ async def test_invalid_dates_and_unknown_accounts(hass, bank_entry):
         with pytest.raises(ServiceValidationError):
             await hass.services.async_call(
                 "enablebanking",
-                "get_transactions",
+                "get_archived_transactions",
                 request(bank_entry, **args),
                 blocking=True,
                 return_response=True,
@@ -123,7 +123,7 @@ async def test_invalid_dates_and_unknown_accounts(hass, bank_entry):
 
 
 async def test_non_admin_cannot_read_or_export(hass, bank_entry, hass_read_only_user):
-    for name in ("get_transactions", "export_transactions"):
+    for name in ("get_archived_transactions", "export_transactions"):
         with pytest.raises(Unauthorized):
             await hass.services.async_call(
                 "enablebanking",
@@ -140,7 +140,7 @@ async def test_unload_removes_services_last_entry_and_remove_deletes_archive(has
     await coordinator.transactions.async_sync(coordinator.client, NOW)
     with patch.object(hass.config_entries, "async_unload_platforms", return_value=True):
         assert await async_unload_entry(hass, bank_entry)
-    assert not hass.services.has_service("enablebanking", "get_transactions")
+    assert not hass.services.has_service("enablebanking", "get_archived_transactions")
     await async_remove_entry(hass, bank_entry)
     restored = TransactionArchive(hass, bank_entry.entry_id)
     await restored.async_load()

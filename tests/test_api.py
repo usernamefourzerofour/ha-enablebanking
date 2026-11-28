@@ -22,7 +22,7 @@ async def test_all_pages_and_query_parameters():
             {"transactions": [{"entry_reference": "2"}], "continuation_key": None},
         ]
     )
-    assert len(await client.async_get_transactions("uid", START, END)) == 2
+    assert len(await client.async_get_transactions_complete("uid", START, END)) == 2
     calls = client._request.await_args_list
     assert calls[0].args == ("GET", "/accounts/uid/transactions")
     assert calls[0].kwargs["params"] == {
@@ -51,7 +51,7 @@ async def test_no_partial_success(second):
         ]
     )
     with pytest.raises(EnableBankingAPIError):
-        await client.async_get_transactions("uid", START, END)
+        await client.async_get_transactions_complete("uid", START, END)
 
 
 async def test_financial_response_body_not_logged(caplog):
@@ -65,7 +65,7 @@ async def test_financial_response_body_not_logged(caplog):
     session.request.return_value = context
     client = EnableBankingClient(session, "SECRET_JWT", "SECRET_SESSION")
     with caplog.at_level("DEBUG"):
-        await client.async_get_transactions("SECRET_ACCOUNT", START, END)
+        await client.async_get_transactions_complete("SECRET_ACCOUNT", START, END)
     assert not any(
         secret in caplog.text
         for secret in (

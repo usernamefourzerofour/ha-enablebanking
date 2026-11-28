@@ -1,5 +1,6 @@
-> **Transaction extension (0.7.0b1):** Adds opt-in local transaction history,
-> current reservations, and admin-only CSV/query actions. See
+> **Transaction extension (0.8.0b1):** Adds opt-in local transaction history,
+> current reservations, and the admin-only `get_archived_transactions` and
+> `export_transactions` actions, on top of upstream 0.7.1. See
 > [TRANSACTIONS.md](TRANSACTIONS.md) for installation, automations and limitations.
 > Based on [SurfHost/ha-enablebanking](https://github.com/SurfHost/ha-enablebanking).
 > Use the installation links below to install this transaction extension.
@@ -7,7 +8,7 @@
 # Enable Banking for Home Assistant
 
 [![Validate](https://github.com/usernamefourzerofour/ha-enablebanking/actions/workflows/validate.yml/badge.svg)](https://github.com/usernamefourzerofour/ha-enablebanking/actions/workflows/validate.yml)
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+[![Marketplace](https://img.shields.io/badge/Marketplace-Custom_repository-41BDF5.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=usernamefourzerofour&repository=ha-enablebanking&category=integration)
 
 A Home Assistant custom integration that shows account balances from any bank supported by **[Enable Banking](https://enablebanking.com/)** > including ASN Bank, N26, Revolut, Openbank, and hundreds more.
 
@@ -20,11 +21,12 @@ The integration uses **Enable Banking** as the licensed TPP (Third Party Provide
 - One config entry per bank > add ASN Bank, N26, Revolut, Openbank independently
 - Balance sensor per discovered account under each entry
 - Revolut Business supported: select ASPSP "Revolut" with account type "Business"
-- EUR (and other currencies) with `state_class: total`, `device_class: monetary`
+- Unit follows the account currency (EUR shows as `€`, others as their ISO code such as `NOK` or `SEK`), with `state_class: total`, `device_class: monetary`
+- `enablebanking.get_transactions` action: fetch an account's transactions for a date range on demand
 - Attributes per sensor: IBAN, account name, product, currency, balance type, reference date, bank name, `last_polled_at`, `last_error`, `stale`, `consent_expires_at`, `consent_days_remaining`
 - Scheduled polling at fixed local times (10:00, 14:00, 18:00, 22:00) with per-entry minute jitter > exactly four polls/day, aligned with PSD2's cap
 - **Never-unavailable sensors**: balances are cached to disk and displayed even during rate-limits, network blips, consent expiry, or the first moment after an HA restart before the first poll runs
-- Graceful 180-day consent expiry: proactive 14-day warning, automatic reauth UI when the consent lapses
+- Graceful 180-day consent expiry: proactive 14-day warning, renew early with **Reconfigure**, automatic reauth UI when the consent lapses
 - **Self-renewing API token**: the integration stores your application private key and signs a fresh 23-hour JWT itself, so there is no token to paste and nothing that silently expires
 - Reauth flow that revalidates the existing bank session first, so an expired token is a one-click fix with no bank round-trip
 
@@ -53,16 +55,21 @@ A full walkthrough lives at [enablebanking.com/docs/api/quick-start/](https://en
 
 ## Installation
 
-### HACS (custom repository)
+### Marketplace (recommended)
 
-[![Add Repository to HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=usernamefourzerofour&repository=ha-enablebanking&category=integration)
+Since Home Assistant 2026.11, HACS is built into Home Assistant as the **Marketplace**. An existing HACS installation of this integration moves over by itself and keeps receiving updates.
 
-Or manually in HACS:
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=usernamefourzerofour&repository=ha-enablebanking&category=integration)
 
-1. HACS > three-dot menu > **Custom repositories**.
-2. Add `https://github.com/usernamefourzerofour/ha-enablebanking` with category **Integration**.
-3. Search for **Enable Banking** and install it.
-4. Restart Home Assistant.
+Or manually:
+
+1. Go to **Settings > Marketplace**
+2. Open the menu and choose **Custom repositories**
+3. Add `usernamefourzerofour/ha-enablebanking` with category **Integration**
+4. Search for "Enable Banking" and install
+5. Restart Home Assistant
+
+On Home Assistant before 2026.11, use HACS the same way.
 
 ### Manual
 
@@ -94,8 +101,8 @@ Select ASPSP **Revolut** and account type **Business**. Enable Banking uses a si
 
 | Property | Value |
 |----------|-------|
-| State | EUR balance (closing booked preferred, falls back to interim available) |
-| Unit | Account currency |
+| State | Balance (interim available `ITAV` preferred, falls back to closing booked `CLBD`, then `XPCD`, `ITBD`, `OPBD`) |
+| Unit | Account currency: `€` for euro accounts, otherwise the ISO code (`NOK`, `SEK`, `GBP`, ...) |
 | State class | `total` |
 | Device class | `monetary` |
 
@@ -137,6 +144,43 @@ action: enablebanking.refresh
 ```
 
 It is meant for debugging a freshly added bank. Each call spends real PSD2 quota, so use it sparingly.
+
+### Fetching transactions
+
+`enablebanking.get_transactions` returns the transactions of one account as an action response. It does not create entities and never runs on its own, so it costs nothing until you call it.
+
+| Field | Required | Notes |
+|-------|----------|-------|
+| `entity_id` | yes | The account's balance sensor |
+| `date_from` | no | Defaults to 30 days ago. Cannot be in the future (Enable Banking rejects it) |
+| `date_to` | no | May be in the future to ask for scheduled payments, if your bank reports them |
+| `status` | no | `BOOK`, `PDNG`, `SCHD`, `HOLD`, `CNCL`, `RJCT` or `OTHR`; not every bank supports the filter |
+
+The response has `count`, `total` (sum of all amounts) and a `transactions` list. Each transaction has `date`, `booking_date`, `value_date`, `amount` (negative for money going out), `currency`, `status`, `counterparty`, `description` and the bank's untouched payload under `raw`.
+
+Example: check every month whether the scheduled payments of the next 30 days are covered by the balance.
+
+```yaml
+actions:
+  - action: enablebanking.get_transactions
+    data:
+      entity_id: sensor.no3812345678901
+      date_from: "{{ now().date() }}"
+      date_to: "{{ (now() + timedelta(days=30)).date() }}"
+    response_variable: tx
+  - variables:
+      outgoing: >-
+        {{ tx.transactions | selectattr('amount', 'number')
+           | selectattr('amount', 'lt', 0)
+           | map(attribute='amount') | sum | abs }}
+  - if: "{{ outgoing > states('sensor.no3812345678901') | float(0) }}"
+    then:
+      - action: notify.notify
+        data:
+          message: "Upcoming payments {{ outgoing }} exceed the balance."
+```
+
+Whether future payments show up depends on the bank: PSD2 only obliges banks to report booked and pending transactions, and many leave scheduled ones out. Each call spends the account's PSD2 quota for transactions (usually 4 per day per account, separate from the balance quota).
 
 ## Lovelace example
 
@@ -205,13 +249,15 @@ PSD2 limits unattended Account Information consent to **180 days**, after which 
 
 ### What happens when consent expires
 
-- **14 days before expiry**: a `persistent_notification` appears in HA with the bank name and days remaining, prompting you to renew in advance.
+- **14 days before expiry**: a `persistent_notification` appears in HA with the bank name and days remaining, prompting you to renew in advance. It disappears by itself once the consent is renewed.
 - **On expiry** (or if the bank revokes consent early): the next poll receives a session-not-found response. The integration triggers the reauth flow (the standard *"Integration needs attention"* card appears under Notifications) and sets `last_error: "consent_expired"` on the sensors.
 - **Sensors keep showing the last known balance** with `stale: true`. They do not go unavailable. The reauth card does the nagging.
 
 ### Renewing consent
 
-Click the **Reconfigure** button on the integration card (or the notification link), or go to **Settings > Devices & Services > Enable Banking > your bank > Reconfigure**. The reauth flow pre-fills your private key and application ID and, if the bank session really is gone, asks you to complete a fresh bank authorisation (step 4 of the setup flow above).
+**Before it expires** (after the 14-day warning, or whenever you like): go to **Settings > Devices & Services > Enable Banking** (the link in the notification opens it), click the **⋮** menu next to your bank and choose **Reconfigure** (*Herconfigureer* in Dutch). The integration uses your stored private key and application ID and goes straight to a new bank link; complete the bank authorisation (step 4 of the setup flow above) and the entry switches to the new consent. Until you finish, the current consent keeps working.
+
+**After it expired**: the entry appears under *Attention required* (*Aandacht vereist*) at the top of **Settings > Devices & Services**. Its **Reconfigure** button starts the reauth flow, which pre-fills your private key and application ID and, if the bank session really is gone, asks you to complete a fresh bank authorisation.
 
 You do not need to regenerate your application private key unless you revoked it at Enable Banking. The JWT is never your problem: the integration signs and renews it on its own.
 
@@ -223,7 +269,8 @@ You do not need to regenerate your application private key unless you revoked it
 | "Auth code rejected" at step 4 | Copied the wrong query parameter, use only the `code=` value |
 | Bank link lands on `enablebanking.com/?state=...&error=invalid_request` | The link has expired (links are valid for about an hour) or was already used on an earlier attempt that failed at the bank. Submit the form with the field empty to get a new link (during reauth, closing and reopening the dialog also does it) |
 | Entry loads but no sensors appear | The consent granted no accounts. The log says so at WARNING level; check in the Enable Banking dashboard that the account is linked and the app's Account Information service is not restricted |
-| Sensor shows `unavailable` | Consent expired or bank revoked access, use Reconfigure |
+| Sensor shows `unavailable` | Consent expired or bank revoked access, use the Reconfigure button under *Attention required* in Devices & Services |
+| No **Reconfigure** in the **⋮** menu | You are on 0.6.12 or older; renewing before expiry needs 0.6.13 or later |
 | Balance stuck / not updating | Check HA log at `logger: custom_components.enablebanking: debug` |
 
 ## License

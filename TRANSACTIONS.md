@@ -35,7 +35,7 @@ Select your bank using the config-entry selector. The optional `account_id` is
 Omit it to query all archived accounts for that bank entry.
 
 ```yaml
-action: enablebanking.get_transactions
+action: enablebanking.get_archived_transactions
 data:
   config_entry_id: YOUR_CONFIG_ENTRY_ID
   date_from: "2026-10-01"

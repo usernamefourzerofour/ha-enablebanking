@@ -207,7 +207,7 @@ class TransactionArchive:
                 account["last_error"] = "interrupted"
                 await self._save()
                 try:
-                    raw = await client.async_get_transactions(uid, start, end)
+                    raw = await client.async_get_transactions_complete(uid, start, end)
                     records = merge_records(account["records"], raw, start, end)
                     booked_refs = {row["entry_reference"] for row in records.values()}
                     pending = []
