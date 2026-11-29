@@ -34,6 +34,9 @@ CONF_HISTORY_DAYS = "history_days"
 CONF_KEEP_ON_REMOVE = "keep_archive_on_remove"
 INITIAL_DAYS = 90
 MAX_HISTORY_DAYS = 3650
+# What the options default to: ask for as much as possible. The low-level
+# async_sync() keeps INITIAL_DAYS as its own default.
+DEFAULT_HISTORY_DAYS = MAX_HISTORY_DAYS
 # Older history is asked for in shrinking steps: when a bank refuses one
 # window, the next attempt asks for a shorter one. Each step is one request.
 BACKFILL_STEPS = (3650, 1825, 730, 365, 180)

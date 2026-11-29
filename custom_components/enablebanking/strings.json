@@ -102,7 +102,7 @@
           "keep_archive_on_remove": "Keep transaction history when this bank is removed"
         },
         "data_description": {
-          "history_days": "90 is what banks always allow. Higher values (up to 3650) ask the bank for older history once per consent, trying shorter periods if it refuses. Many banks only release more than 90 days right after you log in with the bank, so reauthorise and then run enablebanking.refresh.",
+          "history_days": "Defaults to 3650 (10 years): as much as the bank will give. 90 is what banks always allow; higher values ask the bank for older history once per consent, trying shorter periods if it refuses. Many banks only release more than 90 days right after you log in with the bank, so reauthorise and then run enablebanking.refresh.",
           "keep_archive_on_remove": "Kept history moves to .storage/enablebanking.transactions_retained and returns when the same account is added again. Turn off to delete it with the bank."
         }
       }

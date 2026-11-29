@@ -325,7 +325,7 @@ async def test_rate_limited_backfill_is_not_counted_as_refused(hass):
     assert archive.status("stable-account")["transactions_backfill_error"] == "rate_limited"
 
 
-async def test_default_history_makes_no_backfill_call(hass):
+async def test_ninety_days_makes_no_backfill_call(hass):
     bank = client([transaction()])
     archive = TransactionArchive(hass, "no-backfill")
     await archive.async_sync(bank, NOW)

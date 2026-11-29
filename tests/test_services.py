@@ -162,13 +162,13 @@ async def test_options_exposes_opt_in(hass, bank_entry):
     saved = await flow.async_step_init({CONF_TRANSACTIONS: False})
     assert saved["data"] == {
         CONF_TRANSACTIONS: False,
-        CONF_HISTORY_DAYS: 90,
+        CONF_HISTORY_DAYS: 3650,
         CONF_KEEP_ON_REMOVE: True,
     }
     saved = await flow.async_step_init(
-        {CONF_TRANSACTIONS: True, CONF_HISTORY_DAYS: 3650.0, CONF_KEEP_ON_REMOVE: False}
+        {CONF_TRANSACTIONS: True, CONF_HISTORY_DAYS: 90.0, CONF_KEEP_ON_REMOVE: False}
     )
-    assert saved["data"][CONF_HISTORY_DAYS] == 3650
+    assert saved["data"][CONF_HISTORY_DAYS] == 90
 
 
 async def test_coordinator_opt_out_and_transaction_auth_failure(hass, bank_entry):

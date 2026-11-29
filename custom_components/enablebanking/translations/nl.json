@@ -102,7 +102,7 @@
           "keep_archive_on_remove": "Transactiegeschiedenis bewaren als deze bank wordt verwijderd"
         },
         "data_description": {
-          "history_days": "90 staan banken altijd toe. Hogere waarden (tot 3650) vragen de bank één keer per toestemming om oudere geschiedenis, met kortere periodes als de bank weigert. Veel banken geven meer dan 90 dagen alleen direct na inloggen bij de bank: autoriseer opnieuw en voer daarna enablebanking.refresh uit.",
+          "history_days": "Standaard 3650 (10 jaar): zoveel als de bank wil geven. 90 staan banken altijd toe; hogere waarden vragen de bank één keer per toestemming om oudere geschiedenis, met kortere periodes als de bank weigert. Veel banken geven meer dan 90 dagen alleen direct na inloggen bij de bank: autoriseer opnieuw en voer daarna enablebanking.refresh uit.",
           "keep_archive_on_remove": "Bewaarde geschiedenis gaat naar .storage/enablebanking.transactions_retained en komt terug als dezelfde rekening opnieuw wordt toegevoegd. Zet uit om hem samen met de bank te verwijderen."
         }
       }

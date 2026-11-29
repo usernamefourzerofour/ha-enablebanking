@@ -17,8 +17,7 @@ Home Assistant, not yet against a live Sydbank account.
    **Activate by linking accounts** in its control panel.
 3. Under **Settings → Devices & services → Enable Banking**, open the bank entry's
    **Configure** options and enable **Store transactions and reservations locally**.
-   Optionally raise **Fetch history for (days)** to ask for more than 90 days (see
-   *Older history* below).
+   **Fetch history for (days)** defaults to 10 years (see *Older history* below).
 4. Collection begins at the next scheduled poll (or a startup catch-up when due).
    For a first test, `enablebanking.refresh` requests a balance refresh and checks
    whether a transaction fetch is due. It does not bypass transaction backoff.
@@ -122,8 +121,9 @@ examples do not schedule anything until you add them to your own HA instance.
 
 - Transactions are opt-in. The first request covers 90 calendar days including
   today; the bank may return less.
-- **Older history.** Set **Fetch history for (days)** in **Configure** above 90 (up
-  to 3650) to ask for older transactions. After a successful poll the archive asks
+- **Older history.** **Fetch history for (days)** in **Configure** defaults to 3650
+  (10 years), so the archive asks for as much as the bank will give. Set it to 90 to
+  never ask for more than banks always allow. After a successful poll the archive asks
   once per consent for the older window, and if the bank refuses it, straight away
   for shorter ones (5 years, 2 years, 1 year, 180 days) while the four-per-day cap
   allows. Many banks release more than 90 days only right after you log in with

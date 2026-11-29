@@ -62,6 +62,7 @@ from .transactions import (
     CONF_HISTORY_DAYS,
     CONF_KEEP_ON_REMOVE,
     CONF_TRANSACTIONS,
+    DEFAULT_HISTORY_DAYS,
     INITIAL_DAYS,
     MAX_HISTORY_DAYS,
 )
@@ -681,7 +682,9 @@ class EnableBankingOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            user_input[CONF_HISTORY_DAYS] = int(user_input.get(CONF_HISTORY_DAYS, INITIAL_DAYS))
+            user_input[CONF_HISTORY_DAYS] = int(
+                user_input.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS)
+            )
             user_input.setdefault(CONF_KEEP_ON_REMOVE, True)
             return self.async_create_entry(title="", data=user_input)
         options = self.config_entry.options
@@ -695,7 +698,7 @@ class EnableBankingOptionsFlow(OptionsFlowWithReload):
                     ): bool,
                     vol.Required(
                         CONF_HISTORY_DAYS,
-                        default=options.get(CONF_HISTORY_DAYS, INITIAL_DAYS),
+                        default=options.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),
                     ): NumberSelector(
                         NumberSelectorConfig(
                             min=INITIAL_DAYS,
