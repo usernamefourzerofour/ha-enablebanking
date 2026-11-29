@@ -10,11 +10,13 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
+from homeassistant.loader import async_get_integration
 
 from .api import EnableBankingClient
 from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
+from .statement import async_remove_panel, async_setup_panel
 from .transaction_services import SERVICES, async_register_transaction_services
 from .transactions import CONF_KEEP_ON_REMOVE, TransactionArchive
 
@@ -76,6 +78,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry
 
     _register_services(hass)
     async_register_transaction_services(hass)
+    integration = await async_get_integration(hass, DOMAIN)
+    await async_setup_panel(hass, str(integration.version))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
@@ -118,6 +122,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
             for service in (SERVICE_REFRESH, SERVICE_GET_TRANSACTIONS, *SERVICES):
                 if hass.services.has_service(DOMAIN, service):
                     hass.services.async_remove(DOMAIN, service)
+            async_remove_panel(hass)
     return unloaded
 
 

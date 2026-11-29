@@ -3,6 +3,14 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b1] - 2026-11-29
+
+### Added
+- **Statement page in the sidebar** (admin only): netbank-style statement per account with months, custom periods, search, reservations, in/out/net, opening and closing balance, a running balance per transaction and CSV download. Reads the local archive only.
+
+### Changed
+- The integration is now called **Bank Statements** in Home Assistant and HACS. The domain (`enablebanking`), entities, actions and stored data are unchanged.
+
 ## [0.8.0b2] - 2026-11-29
 
 ### Added

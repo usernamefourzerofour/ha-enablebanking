@@ -29,6 +29,20 @@ Home Assistant, not yet against a live Sydbank account.
 An existing bank consent may need reauthorisation if it permits balances but not
 transactions. Enable Banking's private key and application ID are reused.
 
+## Statement page in the sidebar
+
+Administrators get a **Statement** page (**Kontoudtog** in Danish) in the
+sidebar while a bank is loaded. Pick an account, step through months or choose
+a period, and search texts or amounts. Transactions are grouped per day with the
+amount and the balance after each one; current reservations are listed on top,
+and the period's money in, money out, opening and closing balance are summed up.
+**Download CSV** saves the period from the browser.
+
+The page reads the local archive only, so it never calls the bank. The balance
+column is calculated backwards from the account's current balance (reservations
+added back for "available" balance types), so it is only as complete as the
+archive.
+
 ## Read records in an automation or Developer tools → Actions
 
 Select your bank using the config-entry selector. The optional `account_id` is

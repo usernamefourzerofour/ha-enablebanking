@@ -1,0 +1,270 @@
+"""The "Statement" sidebar panel and the admin-only websocket API behind it.
+
+The panel reads the local transaction archive, so opening it never calls the
+bank. Both the panel and its websocket commands require an administrator,
+matching the admin-only archive actions.
+"""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+from homeassistant.components import frontend, panel_custom, websocket_api
+from homeassistant.components.http.server import StaticPathConfig
+from homeassistant.components.websocket_api.connection import ActiveConnection
+from homeassistant.components.websocket_api.decorators import require_admin, websocket_command
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.util import dt as dt_util
+
+from .const import DOMAIN
+from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
+from .entity import account_unique_id
+from .transactions import CONF_TRANSACTIONS
+
+# Same import dance as config_flow.py: probatio from HA 2026.9, voluptuous before.
+try:
+    import probatio as vol
+except ImportError:
+    import voluptuous as vol  # type: ignore[no-redef]
+
+PANEL_URL_PATH = "enablebanking-statement"
+PANEL_COMPONENT = "enablebanking-statement-panel"
+STATIC_URL = "/enablebanking_static"
+PANEL_FILE = "enablebanking-panel.js"
+_DATA_STATIC = f"{DOMAIN}_panel_static"
+_DATA_WS = f"{DOMAIN}_panel_ws"
+
+# Balance types that already subtract reservations ("available" balances). To
+# walk the booked balance back through history, reservations are added back.
+_AVAILABLE_TYPES = frozenset({"ITAV", "CLAV", "OPAV", "FWAV", "XPCD"})
+
+
+async def async_setup_panel(hass: HomeAssistant, version: str) -> None:
+    """Register the static file, the websocket commands and the sidebar panel once."""
+    if not hass.data.get(_DATA_WS):
+        websocket_api.async_register_command(hass, ws_accounts)
+        websocket_api.async_register_command(hass, ws_statement)
+        hass.data[_DATA_WS] = True
+    if not hass.data.get(_DATA_STATIC):
+        await hass.http.async_register_static_paths(
+            [StaticPathConfig(STATIC_URL, str(Path(__file__).parent / "frontend"), False)]
+        )
+        hass.data[_DATA_STATIC] = True
+    if PANEL_URL_PATH in hass.data.get(frontend.DATA_PANELS, {}):
+        return
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_URL_PATH,
+        webcomponent_name=PANEL_COMPONENT,
+        sidebar_title="Kontoudtog" if hass.config.language.startswith("da") else "Statement",
+        sidebar_icon="mdi:bank-outline",
+        module_url=f"{STATIC_URL}/{PANEL_FILE}?v={version}",
+        require_admin=True,
+    )
+
+
+@callback
+def async_remove_panel(hass: HomeAssistant) -> None:
+    """Hide the panel when no bank entry is loaded any more."""
+    frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+
+
+def _loaded_entries(hass: HomeAssistant) -> list[EnableBankingConfigEntry]:
+    return [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if isinstance(getattr(entry, "runtime_data", None), EnableBankingCoordinator)
+    ]
+
+
+def _account_name(hass: HomeAssistant, entry_id: str, stable_id: str, fallback: str) -> str:
+    """The name the user sees on the balance sensor, including their own renames."""
+    entity_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, account_unique_id(entry_id, stable_id, "balance")
+    )
+    state = hass.states.get(entity_id) if entity_id else None
+    return state.name if state is not None and state.name else fallback
+
+
+@require_admin
+@websocket_command({vol.Required("type"): f"{DOMAIN}/statement/accounts"})
+@callback
+def ws_accounts(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
+    """List every bank account with its balance and archive coverage."""
+    accounts: list[dict[str, Any]] = []
+    for entry in _loaded_entries(hass):
+        coordinator = entry.runtime_data
+        enabled = bool(entry.options.get(CONF_TRANSACTIONS, False))
+        stable_ids = set(coordinator.cached_stable_ids())
+        if coordinator.data is not None:
+            stable_ids |= set(coordinator.data.accounts)
+        stable_ids |= set(coordinator.transactions.accounts)
+        for stable_id in sorted(stable_ids):
+            account = (
+                coordinator.data.accounts.get(stable_id) if coordinator.data else None
+            ) or coordinator.cached_account(stable_id)
+            status = coordinator.transactions.status(stable_id)
+            fallback = (account.iban or account.name) if account else stable_id[:12]
+            accounts.append(
+                {
+                    "entry_id": entry.entry_id,
+                    "bank": entry.title,
+                    "account_id": stable_id,
+                    "name": _account_name(hass, entry.entry_id, stable_id, fallback),
+                    "iban": account.iban if account else "",
+                    "currency": account.currency if account else "",
+                    "balance": account.balance if account else None,
+                    "balance_type": account.balance_type if account else None,
+                    "transactions_enabled": enabled,
+                    "archived": stable_id in coordinator.transactions.accounts,
+                    **status,
+                }
+            )
+    accounts.sort(key=lambda a: (a["bank"].lower(), a["name"].lower()))
+    connection.send_result(msg["id"], {"accounts": accounts})
+
+
+def _amount(row: dict[str, Any]) -> Decimal:
+    try:
+        return Decimal(str(row.get("amount", "0")))
+    except InvalidOperation:
+        return Decimal(0)
+
+
+def build_statement(
+    booked: list[dict[str, Any]],
+    pending: list[dict[str, Any]],
+    start: date,
+    end: date,
+    balance: float | None,
+    balance_type: str | None,
+) -> dict[str, Any]:
+    """Shape archive rows into a statement with a running booked balance.
+
+    ``booked`` must hold every booked row from ``start`` up to today, so the
+    balance can be walked back from the current one. The running balance is an
+    estimate: it is only as complete as the archive, and it assumes the bank's
+    current balance already includes every booked row.
+    """
+    booked = sorted(booked, key=lambda r: (r["date"], r.get("record_id", "")))
+    anchor: Decimal | None = None
+    if balance is not None:
+        anchor = Decimal(str(balance))
+        if (balance_type or "").upper() in _AVAILABLE_TYPES:
+            anchor -= sum((_amount(r) for r in pending), Decimal(0))
+
+    running: list[Decimal | None] = [None] * len(booked)
+    if anchor is not None:
+        after = Decimal(0)
+        for index in range(len(booked) - 1, -1, -1):
+            running[index] = anchor - after
+            after += _amount(booked[index])
+
+    rows = []
+    total_in = total_out = Decimal(0)
+    opening: Decimal | None = None
+    closing: Decimal | None = None
+    for row, balance_after in zip(booked, running, strict=True):
+        if not start.isoformat() <= row["date"] <= end.isoformat():
+            continue
+        amount = _amount(row)
+        if opening is None and balance_after is not None:
+            opening = balance_after - amount
+        if balance_after is not None:
+            closing = balance_after
+        if amount >= 0:
+            total_in += amount
+        else:
+            total_out += amount
+        rows.append(
+            {
+                "date": row["date"],
+                "amount": format(amount, "f"),
+                "currency": row.get("currency", ""),
+                "counterparty": row.get("counterparty", ""),
+                "description": row.get("description", ""),
+                "balance": None if balance_after is None else format(balance_after, ".2f"),
+            }
+        )
+    if opening is None and anchor is not None:
+        # No movement in the period: the balance is whatever it was at its end.
+        later = sum((_amount(r) for r in booked if r["date"] > end.isoformat()), Decimal(0))
+        opening = closing = anchor - later
+    rows.reverse()  # newest first, like a netbank
+    return {
+        "transactions": rows,
+        "pending": [
+            {
+                "date": row.get("date", ""),
+                "amount": format(_amount(row), "f"),
+                "currency": row.get("currency", ""),
+                "counterparty": row.get("counterparty", ""),
+                "description": row.get("description", ""),
+                "status": row.get("status", ""),
+            }
+            for row in pending
+        ],
+        "total_in": format(total_in, "f"),
+        "total_out": format(total_out, "f"),
+        "net": format(total_in + total_out, "f"),
+        "opening_balance": None if opening is None else format(opening, ".2f"),
+        "closing_balance": None if closing is None else format(closing, ".2f"),
+    }
+
+
+@require_admin
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/statement/transactions",
+        vol.Required("entry_id"): str,
+        vol.Required("account_id"): str,
+        vol.Required("date_from"): str,
+        vol.Required("date_to"): str,
+    }
+)
+@callback
+def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
+    """Return one account's statement for a period, read from the archive."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    coordinator = getattr(entry, "runtime_data", None) if entry else None
+    if not isinstance(coordinator, EnableBankingCoordinator):
+        connection.send_error(msg["id"], "not_found", "Bank entry is not loaded")
+        return
+    try:
+        start = date.fromisoformat(msg["date_from"])
+        end = date.fromisoformat(msg["date_to"])
+    except ValueError:
+        connection.send_error(msg["id"], "invalid_format", "Dates must be YYYY-MM-DD")
+        return
+    if start > end:
+        connection.send_error(msg["id"], "invalid_format", "date_from is after date_to")
+        return
+    archive = coordinator.transactions
+    stable_id = msg["account_id"]
+    if stable_id not in archive.accounts:
+        connection.send_error(msg["id"], "not_found", "No transaction archive for this account")
+        return
+
+    today = dt_util.now().date()
+    until = max(end, today) + timedelta(days=1)
+    result = archive.query(start, until, stable_id, include_pending=True)
+    rows = result["transactions"]
+    booked = [r for r in rows if r.get("status") == "BOOK"]
+    pending = [r for r in rows if r.get("status") != "BOOK"]
+    account = (
+        coordinator.data.accounts.get(stable_id) if coordinator.data else None
+    ) or coordinator.cached_account(stable_id)
+    statement = build_statement(
+        booked,
+        pending,
+        start,
+        end,
+        account.balance if account else None,
+        account.balance_type if account else None,
+    )
+    statement["account"] = result["accounts"].get(stable_id, {})
+    connection.send_result(msg["id"], statement)

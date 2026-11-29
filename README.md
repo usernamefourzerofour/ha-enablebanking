@@ -1,11 +1,14 @@
-> **Transaction extension (0.8.0b2):** Adds opt-in local transaction history,
-> current reservations, and the admin-only `get_archived_transactions` and
-> `export_transactions` actions, on top of upstream 0.7.1. See
+> **Bank Statements (0.9.0b1):** Adds opt-in local transaction history (up to
+> 10 years where the bank allows), current reservations, a netbank-style
+> **Statement** page in the sidebar, and the admin-only `get_archived_transactions`
+> and `export_transactions` actions, on top of upstream Enable Banking 0.7.1. See
 > [TRANSACTIONS.md](TRANSACTIONS.md) for installation, automations and limitations.
 > Based on [SurfHost/ha-enablebanking](https://github.com/SurfHost/ha-enablebanking).
 > Use the installation links below to install this transaction extension.
 
-# Enable Banking for Home Assistant
+# Bank Statements for Home Assistant
+
+*Bank balances, transaction history and statements through [Enable Banking](https://enablebanking.com/).*
 
 [![Validate](https://github.com/usernamefourzerofour/ha-enablebanking/actions/workflows/validate.yml/badge.svg)](https://github.com/usernamefourzerofour/ha-enablebanking/actions/workflows/validate.yml)
 [![Marketplace](https://img.shields.io/badge/Marketplace-Custom_repository-41BDF5.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=usernamefourzerofour&repository=ha-enablebanking&category=integration)
