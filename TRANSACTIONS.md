@@ -157,6 +157,13 @@ examples do not schedule anything until you add them to your own HA instance.
   responses can still appear in automation traces; use the export action when only
   a filename is needed.
 
+## TODO
+
+- [ ] Keep locally saved bank statements and transaction history when the bank
+  connection or integration is removed from Home Assistant. Make the retained
+  archive available again when the same account is set up, and test removal
+  followed by setup with existing data.
+
 ## Development and checks
 
 ```sh
