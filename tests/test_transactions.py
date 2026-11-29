@@ -379,3 +379,32 @@ async def test_retaining_twice_merges_instead_of_replacing(hass):
     retained = RetainedArchive(hass)
     await retained.async_load()
     assert set(retained.accounts["stable-account"]["records"]) == {"ref:a", "ref:b"}
+
+
+async def test_archives_from_the_retired_index_build_are_picked_up(hass):
+    from homeassistant.helpers.storage import Store
+
+    bank = client([dated("legacy", "2026-08-15")])
+    old = TransactionArchive(hass, "removed-entry")
+    await old.async_sync(bank, NOW)
+    live = TransactionArchive(hass, "live-entry")
+    await live.async_sync(client([dated("live", "2026-09-15")]), NOW)
+    hass.config_entries.async_get_entry = MagicMock(
+        side_effect=lambda entry_id: object() if entry_id == "live-entry" else None
+    )
+    index = Store(hass, 1, "enablebanking.retired_archives")
+    await index.async_save({'["DK", "Sydbank", "personal"]': ["removed-entry", "live-entry"]})
+
+    readded = TransactionArchive(hass, "new-entry")
+    bank.async_get_transactions_complete.return_value = []
+    await readded.async_sync(bank, NOW + timedelta(days=1))
+    assert "ref:legacy" in readded.accounts["stable-account"]["records"]
+
+    for key in ("removed-entry",):
+        gone = TransactionArchive(hass, key)
+        await gone.async_load()
+        assert gone.accounts == {}
+    still = TransactionArchive(hass, "live-entry")
+    await still.async_load()
+    assert "ref:live" in still.accounts["stable-account"]["records"]
+    assert await Store(hass, 1, "enablebanking.retired_archives").async_load() is None

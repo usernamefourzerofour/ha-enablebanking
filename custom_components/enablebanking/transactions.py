@@ -41,6 +41,7 @@ DEFAULT_HISTORY_DAYS = MAX_HISTORY_DAYS
 # window, the next attempt asks for a shorter one. Each step is one request.
 BACKFILL_STEPS = (3650, 1825, 730, 365, 180)
 RETAINED_KEY = f"{DOMAIN}.transactions_retained"
+LEGACY_RETIRED_KEY = f"{DOMAIN}.retired_archives"
 # Fields that describe one config entry's polling, not the account's history.
 _VOLATILE_FIELDS = (
     "attempts",
@@ -387,6 +388,7 @@ class TransactionArchive:
             return
         retained = RetainedArchive(self._store.hass)
         await retained.async_load()
+        await retained.async_import_legacy()
         adopted = [key for key in missing if key in retained.accounts]
         if not adopted:
             return
@@ -412,21 +414,7 @@ class TransactionArchive:
         if self.accounts:
             retained = RetainedArchive(self._store.hass)
             await retained.async_load()
-            for key, account in self.accounts.items():
-                kept = {k: v for k, v in account.items() if k not in _VOLATILE_FIELDS}
-                previous = retained.accounts.get(key)
-                if previous:
-                    kept["records"] = {**previous.get("records", {}), **kept.get("records", {})}
-                    froms = [
-                        value
-                        for value in (_history_from(previous), _history_from(account))
-                        if value
-                    ]
-                    kept["requested_from"] = min(froms) if froms else None
-                else:
-                    kept["requested_from"] = _history_from(account)
-                kept.pop("retained_from", None)
-                retained.accounts[key] = kept
+            retained.merge(self.accounts)
             await retained.async_save()
         await self.async_remove()
 
@@ -506,6 +494,54 @@ class RetainedArchive:
         reader: Store[dict[str, Any]] = Store(self._store.hass, 1, self._store.key)
         if await reader.async_load() != snapshot:
             raise OSError("Retained transaction archive could not be persisted")
+
+    def merge(self, accounts: dict[str, Any]) -> None:
+        """Add archive accounts, merging with kept history of the same account."""
+        for key, account in accounts.items():
+            kept = {k: v for k, v in account.items() if k not in _VOLATILE_FIELDS}
+            kept.pop("restored_archives", None)
+            previous = self.accounts.get(key)
+            if previous:
+                kept["records"] = {**previous.get("records", {}), **kept.get("records", {})}
+                froms = [
+                    value for value in (_history_from(previous), _history_from(account)) if value
+                ]
+                kept["requested_from"] = min(froms) if froms else None
+            else:
+                kept["requested_from"] = _history_from(account)
+            kept.pop("retained_from", None)
+            self.accounts[key] = kept
+
+    async def async_import_legacy(self) -> bool:
+        """Fold archives kept by the short-lived "retired archives" index into this store.
+
+        An earlier build kept a removed entry's archive file in place and listed
+        it in ``enablebanking.retired_archives``. Those files are merged here and
+        deleted, together with the index. Archives of entries that still exist
+        are left alone. Returns True when anything changed.
+        """
+        hass = self._store.hass
+        index_store: Store[dict[str, list[str]]] = Store(hass, 1, LEGACY_RETIRED_KEY)
+        index = await index_store.async_load()
+        if not index:
+            return False
+        merged: list[TransactionArchive] = []
+        for entry_ids in index.values():
+            for entry_id in entry_ids:
+                if hass.config_entries.async_get_entry(entry_id):
+                    continue
+                old = TransactionArchive(hass, entry_id)
+                try:
+                    await old.async_load()
+                except ValueError:
+                    continue
+                self.merge(old.accounts)
+                merged.append(old)
+        await self.async_save()
+        for old in merged:
+            await old.async_remove()
+        await index_store.async_remove()
+        return True
 
 
 def render_csv(rows: list[dict[str, Any]]) -> str:

@@ -123,6 +123,16 @@ Select ASPSP **Revolut** and account type **Business**. Enable Banking uses a si
 | `consent_expires_at` | ISO timestamp when the PSD2 consent expires |
 | `consent_days_remaining` | Integer days until expiry |
 
+## Keeping transaction history
+
+Turn on local transaction storage for the bank. Removing the bank integration
+keeps its saved transaction history on the Home Assistant instance, in
+`.storage/enablebanking.transactions_retained`. When you connect the bank again
+and turn on transaction storage, the integration restores history at the next
+sync for accounts included in the new bank consent. To delete the history with
+the bank instead, turn off **Keep transaction history when this bank is removed**
+in **Configure** first. See [TRANSACTIONS.md](TRANSACTIONS.md).
+
 ## Polling schedule
 
 The integration polls at four fixed local times per day:
