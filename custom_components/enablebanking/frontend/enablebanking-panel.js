@@ -5,14 +5,15 @@
 const TEXT = {
   en: {
     title: "Statement",
-    account: "Account",
+    accounts: "Accounts",
+    allAccounts: "All accounts",
+    nAccounts: (n) => `${n} accounts`,
+    noneSelected: "Select at least one account",
     noAccounts:
       "No accounts yet. Add a bank with the integration and turn on transaction storage under Configure.",
-    notEnabled:
-      "Transactions are not stored for this bank. Turn on “Store transactions and reservations locally” under the bank's Configure.",
-    noArchive: "No transactions fetched yet. They arrive with the next scheduled poll.",
+    notStored: "no transactions stored",
     balance: "Balance",
-    period: "Period",
+    totalBalance: "Total balance",
     from: "From",
     to: "To",
     search: "Search text or amount",
@@ -22,28 +23,34 @@ const TEXT = {
     opening: "Opening balance",
     closing: "Closing balance",
     reserved: "Reservations",
-    date: "Date",
-    text: "Text",
-    amount: "Amount",
-    runningBalance: "Balance",
     none: "No transactions in this period.",
     csv: "Download CSV",
     historyFrom: "History from",
-    lastSync: "Last fetched",
-    estimated: "The balance column is calculated from the current balance and the stored transactions.",
+    estimated: "The balance after each transaction is calculated from the current balance and the stored transactions.",
+    mixed: "The accounts use different currencies, so totals are not added up.",
+    transfers: "Transfers between the selected accounts count both as money in and money out.",
     error: "Could not load",
     noDate: "no date",
+    presets: {
+      month: "Month",
+      last3: "3 months",
+      year: "This year",
+      lastYear: "Last year",
+      all: "All",
+      custom: "Custom",
+    },
   },
   da: {
     title: "Kontoudtog",
-    account: "Konto",
+    accounts: "Konti",
+    allAccounts: "Alle konti",
+    nAccounts: (n) => `${n} konti`,
+    noneSelected: "Vælg mindst én konto",
     noAccounts:
       "Ingen konti endnu. Tilføj en bank med integrationen og slå transaktioner til under Konfigurer.",
-    notEnabled:
-      "Der gemmes ikke posteringer for denne bank. Slå “Store transactions and reservations locally” til under bankens Konfigurer.",
-    noArchive: "Ingen posteringer hentet endnu. De kommer ved næste planlagte opdatering.",
+    notStored: "ingen posteringer gemt",
     balance: "Saldo",
-    period: "Periode",
+    totalBalance: "Samlet saldo",
     from: "Fra",
     to: "Til",
     search: "Søg i tekst eller beløb",
@@ -53,21 +60,27 @@ const TEXT = {
     opening: "Primosaldo",
     closing: "Ultimosaldo",
     reserved: "Reservationer",
-    date: "Dato",
-    text: "Tekst",
-    amount: "Beløb",
-    runningBalance: "Saldo",
     none: "Ingen posteringer i perioden.",
     csv: "Hent CSV",
     historyFrom: "Historik fra",
-    lastSync: "Sidst hentet",
-    estimated: "Saldokolonnen er beregnet ud fra den aktuelle saldo og de gemte posteringer.",
+    estimated: "Saldoen efter hver postering er beregnet ud fra den aktuelle saldo og de gemte posteringer.",
+    mixed: "Kontiene har forskellig valuta, så beløbene lægges ikke sammen.",
+    transfers: "Overførsler mellem de valgte konti tæller både som ind og ud.",
     error: "Kunne ikke hente",
     noDate: "uden dato",
+    presets: {
+      month: "Måned",
+      last3: "3 mdr.",
+      year: "I år",
+      lastYear: "Sidste år",
+      all: "Alt",
+      custom: "Egen periode",
+    },
   },
 };
 
-const STORAGE_KEY = "enablebanking-statement-account";
+const STORAGE_KEY = "enablebanking-statement-accounts";
+const PRESETS = ["month", "last3", "year", "lastYear", "all", "custom"];
 
 function iso(d) {
   const p = (n) => String(n).padStart(2, "0");
@@ -78,6 +91,11 @@ function monthRange(year, month) {
   return [iso(new Date(year, month, 1)), iso(new Date(year, month + 1, 0))];
 }
 
+function parseIso(value) {
+  const [y, m, d] = value.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
 function escapeHtml(value) {
   return String(value ?? "").replace(
     /[&<>"']/g,
@@ -85,19 +103,24 @@ function escapeHtml(value) {
   );
 }
 
+const keyOf = (a) => `${a.entry_id}|${a.account_id}`;
+
 class EnableBankingStatementPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
     const now = new Date();
+    this._preset = "month";
     [this._from, this._to] = monthRange(now.getFullYear(), now.getMonth());
     this._accounts = null;
-    this._selected = null;
+    this._selected = new Set();
     this._statement = null;
     this._search = "";
     this._error = "";
     this._loading = false;
     this._started = false;
+    this._pickerOpen = false;
+    this._request = 0;
   }
 
   set hass(hass) {
@@ -129,6 +152,14 @@ class EnableBankingStatementPanel extends HTMLElement {
     return this._hass?.locale?.language || this._hass?.language || "en";
   }
 
+  get _usable() {
+    return (this._accounts || []).filter((a) => a.archived);
+  }
+
+  get _chosen() {
+    return this._usable.filter((a) => this._selected.has(keyOf(a)));
+  }
+
   _money(value, currency) {
     if (value === null || value === undefined || value === "") return "";
     const number = Number(value);
@@ -146,29 +177,44 @@ class EnableBankingStatementPanel extends HTMLElement {
 
   _day(value, weekday = true) {
     if (!value) return this._t.noDate;
-    const [y, m, d] = value.split("-").map(Number);
     const text = new Intl.DateTimeFormat(this._locale, {
       weekday: weekday ? "long" : undefined,
       day: "numeric",
       month: "long",
       year: "numeric",
-    }).format(new Date(y, m - 1, d));
+    }).format(parseIso(value));
     return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
-  _monthLabel() {
-    const [y, m, d] = this._from.split("-").map(Number);
-    const [ty, tm, td] = this._to.split("-").map(Number);
-    const start = new Date(y, m - 1, d);
-    const end = new Date(ty, tm - 1, td);
-    const [mf, mt] = monthRange(start.getFullYear(), start.getMonth());
-    if (this._from === mf && this._to === mt) {
-      return new Intl.DateTimeFormat(this._locale, { month: "long", year: "numeric" }).format(
+  _periodLabel() {
+    const start = parseIso(this._from);
+    if (this._preset === "month") {
+      const text = new Intl.DateTimeFormat(this._locale, { month: "long", year: "numeric" }).format(
         start,
       );
+      return text.charAt(0).toUpperCase() + text.slice(1);
     }
     const f = new Intl.DateTimeFormat(this._locale, { dateStyle: "medium" });
-    return `${f.format(start)} – ${f.format(end)}`;
+    return `${f.format(start)} – ${f.format(parseIso(this._to))}`;
+  }
+
+  _applyPreset(preset) {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    this._preset = preset;
+    if (preset === "month") [this._from, this._to] = monthRange(y, m);
+    else if (preset === "last3") [this._from, this._to] = [monthRange(y, m - 2)[0], iso(now)];
+    else if (preset === "year") [this._from, this._to] = [`${y}-01-01`, iso(now)];
+    else if (preset === "lastYear") [this._from, this._to] = [`${y - 1}-01-01`, `${y - 1}-12-31`];
+    else if (preset === "all") {
+      const starts = this._chosen.map((a) => a.transactions_history_from).filter(Boolean).sort();
+      this._from = starts[0] || monthRange(y, m - 2)[0];
+      this._to = iso(now);
+    }
+    // "custom" keeps the current dates and shows the date fields.
+    if (preset !== "custom") this._loadStatement();
+    else this._render();
   }
 
   async _loadAccounts() {
@@ -177,16 +223,13 @@ class EnableBankingStatementPanel extends HTMLElement {
       this._accounts = result.accounts;
       let saved = null;
       try {
-        saved = window.localStorage.getItem(STORAGE_KEY);
+        saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "null");
       } catch (_err) {
         saved = null;
       }
-      const usable = this._accounts.filter((a) => a.archived);
-      this._selected =
-        this._accounts.find((a) => `${a.entry_id}|${a.account_id}` === saved) ||
-        usable[0] ||
-        this._accounts[0] ||
-        null;
+      const usable = new Set(this._usable.map(keyOf));
+      const restored = Array.isArray(saved) ? saved.filter((k) => usable.has(k)) : [];
+      this._selected = new Set(restored.length ? restored : [...usable].slice(0, 1));
       this._error = "";
     } catch (err) {
       this._error = `${this._t.error}: ${err.message || err}`;
@@ -196,25 +239,36 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._loadStatement();
   }
 
+  _saveSelection() {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify([...this._selected]));
+    } catch (_err) {
+      // Remembering the selection is only a convenience.
+    }
+  }
+
   async _loadStatement() {
-    const account = this._selected;
+    const chosen = this._chosen;
     this._statement = null;
-    if (!account || !account.archived) {
+    if (!chosen.length) {
       this._render();
       return;
     }
     this._loading = true;
     this._render();
+    const request = ++this._request;
     try {
-      this._statement = await this._hass.callWS({
+      const statement = await this._hass.callWS({
         type: "enablebanking/statement/transactions",
-        entry_id: account.entry_id,
-        account_id: account.account_id,
+        accounts: chosen.map((a) => ({ entry_id: a.entry_id, account_id: a.account_id })),
         date_from: this._from,
         date_to: this._to,
       });
+      if (request !== this._request) return; // a newer request superseded this one
+      this._statement = statement;
       this._error = "";
     } catch (err) {
+      if (request !== this._request) return;
       this._error = `${this._t.error}: ${err.message || err}`;
     }
     this._loading = false;
@@ -222,16 +276,16 @@ class EnableBankingStatementPanel extends HTMLElement {
   }
 
   _shiftMonth(delta) {
-    const [y, m] = this._from.split("-").map(Number);
-    [this._from, this._to] = monthRange(y, m - 1 + delta);
+    const start = parseIso(this._from);
+    [this._from, this._to] = monthRange(start.getFullYear(), start.getMonth() + delta);
     this._loadStatement();
   }
 
   _matches(row) {
     const q = this._search.trim().toLowerCase();
     if (!q) return true;
-    const haystack = `${row.counterparty} ${row.description} ${row.amount} ${this._money(row.amount)}`;
-    return haystack.toLowerCase().includes(q.replace(",", ".")) || haystack.toLowerCase().includes(q);
+    const text = `${row.counterparty} ${row.description} ${row.account_name || ""} ${row.amount} ${this._money(row.amount)}`.toLowerCase();
+    return text.includes(q) || text.includes(q.replace(",", "."));
   }
 
   _downloadCsv() {
@@ -242,15 +296,24 @@ class EnableBankingStatementPanel extends HTMLElement {
       if (/^[=+\-@\t\r]/.test(text) && !/^-?\d/.test(text)) text = `'${text}`;
       return `"${text.replace(/"/g, '""')}"`;
     };
-    const lines = [["date", "counterparty", "description", "amount", "currency", "balance"]];
+    const lines = [["date", "account", "counterparty", "description", "amount", "currency", "balance"]];
     for (const row of [...s.transactions].reverse()) {
-      lines.push([row.date, row.counterparty, row.description, row.amount, row.currency, row.balance ?? ""]);
+      lines.push([
+        row.date,
+        row.account_name,
+        row.counterparty,
+        row.description,
+        row.amount,
+        row.currency,
+        row.balance ?? "",
+      ]);
     }
     const csv = "﻿" + lines.map((l) => l.map(quote).join(";")).join("\r\n");
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const name = (this._selected?.name || "statement").replace(/[^\w.-]+/g, "_");
+    const chosen = this._chosen;
+    const name = (chosen.length === 1 ? chosen[0].name : "accounts").replace(/[^\w.-]+/g, "_");
     a.href = url;
     a.download = `${name}_${this._from}_${this._to}.csv`;
     document.body.appendChild(a);
@@ -261,14 +324,13 @@ class EnableBankingStatementPanel extends HTMLElement {
 
   _render() {
     if (!this._hass) return;
-    const t = this._t;
     if (!this._started) {
       this._started = true;
       this.shadowRoot.innerHTML = `
         <style>${STYLE}</style>
         <div class="toolbar">
           <span class="menu"></span>
-          <div class="title">${escapeHtml(t.title)}</div>
+          <div class="title">${escapeHtml(this._t.title)}</div>
         </div>
         <div class="content"></div>`;
       const menu = document.createElement("ha-menu-button");
@@ -292,82 +354,145 @@ class EnableBankingStatementPanel extends HTMLElement {
   _contentHtml() {
     const t = this._t;
     if (this._accounts === null) return `<div class="card muted">…</div>`;
-    if (!this._accounts.length) {
-      return `${this._error ? `<div class="card error">${escapeHtml(this._error)}</div>` : ""}
-        <div class="card muted">${escapeHtml(t.noAccounts)}</div>`;
+    const error = this._error ? `<div class="card error">${escapeHtml(this._error)}</div>` : "";
+    if (!this._usable.length) {
+      return `${error}<div class="card muted">${escapeHtml(t.noAccounts)}</div>`;
     }
-    const a = this._selected;
-    const options = this._accounts
-      .map((acc) => {
-        const key = `${acc.entry_id}|${acc.account_id}`;
-        const sel = a && key === `${a.entry_id}|${a.account_id}` ? " selected" : "";
-        return `<option value="${escapeHtml(key)}"${sel}>${escapeHtml(acc.bank)} · ${escapeHtml(acc.name)}</option>`;
+    const chosen = this._chosen;
+    return `${this._accountsHtml(chosen)}${error}${
+      chosen.length ? this._statementHtml(chosen) : `<div class="card muted">${escapeHtml(t.noneSelected)}</div>`
+    }`;
+  }
+
+  _accountsHtml(chosen) {
+    const t = this._t;
+    const usable = this._usable;
+    const all = chosen.length === usable.length;
+    const label = !chosen.length
+      ? t.noneSelected
+      : all && usable.length > 1
+        ? t.allAccounts
+        : chosen.length === 1
+          ? `${chosen[0].bank} · ${chosen[0].name}`
+          : t.nAccounts(chosen.length);
+
+    const items = (this._accounts || [])
+      .map((a) => {
+        const key = keyOf(a);
+        const disabled = !a.archived;
+        return `<label class="check${disabled ? " disabled" : ""}">
+          <input type="checkbox" data-account="${escapeHtml(key)}"${this._selected.has(key) ? " checked" : ""}${disabled ? " disabled" : ""} />
+          <span class="check-text">
+            <span>${escapeHtml(a.name)}</span>
+            <span class="sub">${escapeHtml(a.bank)}${disabled ? ` · ${escapeHtml(t.notStored)}` : ""}</span>
+          </span>
+          <span class="check-amount">${escapeHtml(this._money(a.balance, a.currency))}</span>
+        </label>`;
       })
       .join("");
 
-    let body = "";
-    if (!a.transactions_enabled && !a.archived) {
-      body = `<div class="card muted">${escapeHtml(t.notEnabled)}</div>`;
-    } else if (!a.archived) {
-      body = `<div class="card muted">${escapeHtml(t.noArchive)}</div>`;
-    } else {
-      body = this._statementHtml(a);
-    }
+    const currencies = new Set(chosen.map((a) => a.currency));
+    const known = chosen.every((a) => a.balance !== null && a.balance !== undefined);
+    const total =
+      chosen.length && currencies.size === 1 && known
+        ? this._money(
+            chosen.reduce((sum, a) => sum + Number(a.balance), 0),
+            chosen[0].currency,
+          )
+        : "";
+    const single = chosen.length === 1 ? chosen[0] : null;
 
     return `
       <div class="card account">
-        <label class="field">
-          <span>${escapeHtml(t.account)}</span>
-          <select id="account">${options}</select>
-        </label>
-        <div class="balance">
-          <span class="label">${escapeHtml(t.balance)}</span>
-          <span class="value">${escapeHtml(this._money(a.balance, a.currency))}</span>
-        </div>
-        <div class="meta">
-          ${a.iban ? `<span>${escapeHtml(a.iban)}</span>` : ""}
-          ${a.transactions_history_from ? `<span>${escapeHtml(t.historyFrom)} ${escapeHtml(this._day(a.transactions_history_from, false))}</span>` : ""}
-        </div>
-      </div>
-      ${this._error ? `<div class="card error">${escapeHtml(this._error)}</div>` : ""}
-      ${body}`;
+        <div class="field-label">${escapeHtml(t.accounts)}</div>
+        <details class="picker"${this._pickerOpen ? " open" : ""}>
+          <summary>${escapeHtml(label)}</summary>
+          <div class="options">
+            ${
+              usable.length > 1
+                ? `<label class="check all">
+                    <input type="checkbox" data-account="__all__"${all ? " checked" : ""} />
+                    <span class="check-text"><span>${escapeHtml(t.allAccounts)}</span></span>
+                  </label>`
+                : ""
+            }
+            ${items}
+          </div>
+        </details>
+        ${
+          total
+            ? `<div class="balance">
+                <span class="label">${escapeHtml(single ? t.balance : t.totalBalance)}</span>
+                <span class="value">${escapeHtml(total)}</span>
+              </div>`
+            : ""
+        }
+        ${
+          single
+            ? `<div class="meta">
+                ${single.iban ? `<span>${escapeHtml(single.iban)}</span>` : ""}
+                ${single.transactions_history_from ? `<span>${escapeHtml(t.historyFrom)} ${escapeHtml(this._day(single.transactions_history_from, false))}</span>` : ""}
+              </div>`
+            : ""
+        }
+      </div>`;
   }
 
-  _statementHtml(a) {
+  _periodHtml() {
     const t = this._t;
-    const s = this._statement;
-    const period = `
+    const chips = PRESETS.map(
+      (p) =>
+        `<button class="chip${this._preset === p ? " active" : ""}" data-preset="${p}">${escapeHtml(t.presets[p])}</button>`,
+    ).join("");
+    const nav =
+      this._preset === "month"
+        ? `<div class="nav">
+            <button class="icon" data-action="prev" aria-label="previous">‹</button>
+            <div class="period-label">${escapeHtml(this._periodLabel())}</div>
+            <button class="icon" data-action="next" aria-label="next">›</button>
+          </div>`
+        : `<div class="nav"><div class="period-label">${escapeHtml(this._periodLabel())}</div></div>`;
+    const custom =
+      this._preset === "custom"
+        ? `<div class="range">
+            <label><span class="field-label">${escapeHtml(t.from)}</span>
+              <input type="date" id="from" value="${this._from}" max="${this._to}" /></label>
+            <label><span class="field-label">${escapeHtml(t.to)}</span>
+              <input type="date" id="to" value="${this._to}" min="${this._from}" /></label>
+          </div>`
+        : "";
+    return `
       <div class="card period">
-        <div class="nav">
-          <button class="icon" data-action="prev" aria-label="previous">‹</button>
-          <div class="month">${escapeHtml(this._monthLabel())}</div>
-          <button class="icon" data-action="next" aria-label="next">›</button>
-        </div>
-        <div class="range">
-          <label class="field small"><span>${escapeHtml(t.from)}</span>
-            <input type="date" id="from" value="${this._from}" /></label>
-          <label class="field small"><span>${escapeHtml(t.to)}</span>
-            <input type="date" id="to" value="${this._to}" /></label>
-        </div>
+        <div class="chips">${chips}</div>
+        ${nav}
+        ${custom}
         <input type="search" id="search" placeholder="${escapeHtml(t.search)}" value="${escapeHtml(this._search)}" />
       </div>`;
+  }
+
+  _statementHtml(chosen) {
+    const t = this._t;
+    const s = this._statement;
+    const period = this._periodHtml();
     if (this._loading || !s) return `${period}<div class="card muted">…</div>`;
 
-    const cur = a.currency;
+    const multi = chosen.length > 1;
+    const cur = s.mixed_currency ? "" : s.currency;
+    const show = (value) => (s.mixed_currency ? "–" : this._money(value, cur));
     const summary = `
       <div class="card summary">
-        <div><span class="label">${escapeHtml(t.in)}</span><span class="pos">${escapeHtml(this._money(s.total_in, cur))}</span></div>
-        <div><span class="label">${escapeHtml(t.out)}</span><span class="neg">${escapeHtml(this._money(s.total_out, cur))}</span></div>
-        <div><span class="label">${escapeHtml(t.net)}</span><span class="${Number(s.net) < 0 ? "neg" : "pos"}">${escapeHtml(this._money(s.net, cur))}</span></div>
-        ${s.opening_balance !== null ? `<div><span class="label">${escapeHtml(t.opening)}</span><span>${escapeHtml(this._money(s.opening_balance, cur))}</span></div>` : ""}
-        ${s.closing_balance !== null ? `<div><span class="label">${escapeHtml(t.closing)}</span><span>${escapeHtml(this._money(s.closing_balance, cur))}</span></div>` : ""}
+        <div><span class="label">${escapeHtml(t.in)}</span><span class="pos">${escapeHtml(show(s.total_in))}</span></div>
+        <div><span class="label">${escapeHtml(t.out)}</span><span>${escapeHtml(show(s.total_out))}</span></div>
+        <div><span class="label">${escapeHtml(t.net)}</span><span class="${Number(s.net) < 0 ? "" : "pos"}">${escapeHtml(show(s.net))}</span></div>
+        ${s.opening_balance !== null && !s.mixed_currency ? `<div><span class="label">${escapeHtml(t.opening)}</span><span>${escapeHtml(this._money(s.opening_balance, cur))}</span></div>` : ""}
+        ${s.closing_balance !== null && !s.mixed_currency ? `<div><span class="label">${escapeHtml(t.closing)}</span><span>${escapeHtml(this._money(s.closing_balance, cur))}</span></div>` : ""}
       </div>`;
 
     const pending = s.pending.filter((r) => this._matches(r));
     const pendingHtml = pending.length
       ? `<div class="card list">
           <div class="list-title">${escapeHtml(t.reserved)}</div>
-          ${pending.map((r) => this._rowHtml(r, cur, true)).join("")}
+          ${pending.map((r) => this._rowHtml(r, true, multi)).join("")}
         </div>`
       : "";
 
@@ -386,37 +511,55 @@ class EnableBankingStatementPanel extends HTMLElement {
         ${groups
           .map(
             (g) => `<div class="day">${escapeHtml(this._day(g.date))}</div>
-              ${g.rows.map((r) => this._rowHtml(r, cur, false)).join("")}`,
+              ${g.rows.map((r) => this._rowHtml(r, false, multi)).join("")}`,
           )
           .join("")}
       </div>`;
     }
 
+    const notes = [multi ? t.transfers : t.estimated];
+    if (s.mixed_currency) notes.push(t.mixed);
     return `${period}${summary}${pendingHtml}${listHtml}
       <div class="footer">
         <button class="text" data-action="csv">${escapeHtml(t.csv)}</button>
-        <span class="muted small">${escapeHtml(t.estimated)}</span>
+        ${notes.map((n) => `<span class="muted small">${escapeHtml(n)}</span>`).join("")}
       </div>`;
   }
 
-  _rowHtml(row, currency, pending) {
+  _rowHtml(row, pending, multi) {
     const title = row.counterparty || row.description || "—";
-    const sub = row.counterparty && row.description ? row.description : "";
+    const subs = [];
+    if (row.counterparty && row.description) subs.push(row.description);
+    if (multi && row.account_name) subs.push(row.account_name);
+    if (pending && row.date) subs.push(this._day(row.date, false));
     const amount = Number(row.amount);
+    const showBalance = !pending && row.balance !== null && row.balance !== undefined;
     return `<div class="row${pending ? " pending" : ""}">
       <div class="desc">
         <div class="main">${escapeHtml(title)}</div>
-        ${sub ? `<div class="sub">${escapeHtml(sub)}</div>` : ""}
-        ${pending && row.date ? `<div class="sub">${escapeHtml(this._day(row.date, false))}</div>` : ""}
+        ${subs.map((s) => `<div class="sub">${escapeHtml(s)}</div>`).join("")}
       </div>
       <div class="nums">
-        <div class="${amount < 0 ? "neg" : "pos"}">${escapeHtml(this._money(row.amount, row.currency || currency))}</div>
-        ${!pending && row.balance !== null && row.balance !== undefined ? `<div class="sub">${escapeHtml(this._money(row.balance, row.currency || currency))}</div>` : ""}
+        <div class="${amount < 0 ? "" : "pos"}">${escapeHtml(this._money(row.amount, row.currency))}</div>
+        ${showBalance ? `<div class="sub">${escapeHtml(this._money(row.balance, row.currency))}</div>` : ""}
       </div>
     </div>`;
   }
 
   _onClick(ev) {
+    const summary = ev.target.closest("summary");
+    if (summary) {
+      // Track the picker state ourselves; re-rendering would otherwise close it.
+      ev.preventDefault();
+      this._pickerOpen = !this._pickerOpen;
+      this._render();
+      return;
+    }
+    const chip = ev.target.closest("button[data-preset]");
+    if (chip) {
+      this._applyPreset(chip.dataset.preset);
+      return;
+    }
     const button = ev.target.closest("button[data-action]");
     if (!button) return;
     const action = button.dataset.action;
@@ -426,21 +569,26 @@ class EnableBankingStatementPanel extends HTMLElement {
   }
 
   _onChange(ev) {
-    const id = ev.target.id;
-    if (id === "account") {
-      const [entry, account] = ev.target.value.split("|");
-      this._selected = this._accounts.find((a) => a.entry_id === entry && a.account_id === account);
-      try {
-        window.localStorage.setItem(STORAGE_KEY, ev.target.value);
-      } catch (_err) {
-        // Remembering the account is only a convenience.
+    const target = ev.target;
+    if (target.dataset && target.dataset.account) {
+      const key = target.dataset.account;
+      if (key === "__all__") {
+        this._selected = new Set(target.checked ? this._usable.map(keyOf) : []);
+      } else if (target.checked) {
+        this._selected.add(key);
+      } else {
+        this._selected.delete(key);
       }
-      this._loadStatement();
-    } else if ((id === "from" || id === "to") && ev.target.value) {
-      if (id === "from") this._from = ev.target.value;
-      else this._to = ev.target.value;
+      this._saveSelection();
+      if (this._preset === "all") this._applyPreset("all");
+      else this._loadStatement();
+      return;
+    }
+    if ((target.id === "from" || target.id === "to") && target.value) {
+      if (target.id === "from") this._from = target.value;
+      else this._to = target.value;
       if (this._from > this._to) {
-        if (id === "from") this._to = this._from;
+        if (target.id === "from") this._to = this._from;
         else this._from = this._to;
       }
       this._loadStatement();
@@ -462,7 +610,9 @@ const STYLE = `
     background: var(--primary-background-color);
     color: var(--primary-text-color);
     font-family: var(--paper-font-body1_-_font-family, Roboto, sans-serif);
+    -webkit-text-size-adjust: 100%;
   }
+  * { box-sizing: border-box; }
   .toolbar {
     display: flex;
     align-items: center;
@@ -475,12 +625,7 @@ const STYLE = `
     z-index: 2;
   }
   .title { font-size: 20px; margin-left: 8px; }
-  .content {
-    max-width: 760px;
-    margin: 0 auto;
-    padding: 16px;
-    box-sizing: border-box;
-  }
+  .content { max-width: 760px; margin: 0 auto; padding: 16px; }
   .card {
     background: var(--card-background-color, #fff);
     border-radius: var(--ha-card-border-radius, 12px);
@@ -492,38 +637,112 @@ const STYLE = `
   .muted { color: var(--secondary-text-color); }
   .error { color: var(--error-color, #db4437); }
   .small { font-size: 12px; }
-  .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--secondary-text-color); }
-  select, input {
-    font: inherit;
-    font-size: 15px;
-    color: var(--primary-text-color);
-    background: var(--secondary-background-color, #f5f5f5);
-    border: 1px solid var(--divider-color, rgba(0,0,0,.12));
-    border-radius: 8px;
-    padding: 8px 10px;
-    width: 100%;
-    box-sizing: border-box;
-  }
-  .account .balance { display: flex; justify-content: space-between; align-items: baseline; margin-top: 14px; }
-  .account .balance .value { font-size: 26px; font-weight: 500; }
+  .field-label { display: block; font-size: 13px; color: var(--secondary-text-color); margin-bottom: 6px; }
   .label { color: var(--secondary-text-color); font-size: 13px; }
+
+  .picker summary {
+    list-style: none;
+    cursor: pointer;
+    padding: 10px 36px 10px 12px;
+    border-radius: 10px;
+    background: var(--secondary-background-color, #f2f2f2);
+    border: 1px solid var(--divider-color, rgba(0,0,0,.12));
+    font-size: 15px;
+    position: relative;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .picker summary::-webkit-details-marker { display: none; }
+  .picker summary::after {
+    content: "";
+    position: absolute;
+    right: 14px;
+    top: 50%;
+    width: 8px;
+    height: 8px;
+    border-right: 2px solid var(--secondary-text-color);
+    border-bottom: 2px solid var(--secondary-text-color);
+    transform: translateY(-70%) rotate(45deg);
+  }
+  .picker[open] summary::after { transform: translateY(-30%) rotate(-135deg); }
+  .options {
+    margin-top: 8px;
+    border: 1px solid var(--divider-color, rgba(0,0,0,.12));
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--divider-color, rgba(0,0,0,.08));
+    cursor: pointer;
+  }
+  .check:first-child { border-top: none; }
+  .check.all { background: var(--secondary-background-color, #f5f5f5); font-weight: 500; }
+  .check.disabled { opacity: .5; cursor: default; }
+  .check input { width: 20px; height: 20px; margin: 0; accent-color: var(--primary-color); flex: none; }
+  .check-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+  .check-amount { white-space: nowrap; font-size: 14px; }
+
+  .account .balance { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 14px; }
+  .account .balance .value { font-size: 26px; font-weight: 500; text-align: right; }
   .meta { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; font-size: 12px; color: var(--secondary-text-color); }
-  .period .nav { display: flex; align-items: center; justify-content: space-between; }
-  .period .month { font-size: 17px; font-weight: 500; text-transform: capitalize; text-align: center; }
-  .period .range { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip {
+    flex: none;
+    border: 1px solid var(--divider-color, rgba(0,0,0,.2));
+    background: transparent;
+    color: var(--primary-text-color);
+    border-radius: 18px;
+    padding: 7px 14px;
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .chip.active {
+    background: var(--primary-color);
+    border-color: var(--primary-color);
+    color: var(--text-primary-color, #fff);
+  }
+  .nav { display: flex; align-items: center; justify-content: space-between; min-height: 44px; margin: 8px 0; }
+  .period-label { flex: 1; text-align: center; font-size: 17px; font-weight: 500; }
   button.icon {
-    font-size: 26px; line-height: 1; width: 40px; height: 40px; border-radius: 50%;
-    border: none; background: transparent; color: var(--primary-color); cursor: pointer;
+    font-size: 26px; line-height: 1; width: 44px; height: 44px; border-radius: 50%;
+    border: none; background: transparent; color: var(--primary-color); cursor: pointer; flex: none;
   }
   button.icon:hover { background: var(--secondary-background-color); }
+  .range { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; margin-bottom: 12px; }
+  .range label { display: block; min-width: 0; }
+  input[type="date"], input[type="search"] {
+    -webkit-appearance: none;
+    appearance: none;
+    display: block;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: 44px;
+    font: inherit;
+    font-size: 16px;
+    text-align: left;
+    color: var(--primary-text-color);
+    background: var(--secondary-background-color, #f2f2f2);
+    border: 1px solid var(--divider-color, rgba(0,0,0,.12));
+    border-radius: 10px;
+    padding: 0 12px;
+  }
+  input[type="date"]::-webkit-date-and-time-value { text-align: left; }
   button.text {
     border: none; background: transparent; color: var(--primary-color);
-    font: inherit; font-weight: 500; cursor: pointer; padding: 8px 0;
+    font: inherit; font-weight: 500; cursor: pointer; padding: 8px 0; align-self: flex-start;
   }
-  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; }
   .summary > div { display: flex; flex-direction: column; gap: 2px; font-size: 16px; }
   .pos { color: var(--success-color, #43a047); }
-  .neg { color: var(--primary-text-color); }
   .list { padding: 0; overflow: hidden; }
   .list-title, .day {
     padding: 10px 16px; font-size: 13px; font-weight: 500;
@@ -534,13 +753,13 @@ const STYLE = `
     display: flex; justify-content: space-between; gap: 12px;
     padding: 12px 16px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08));
   }
-  .day + .row { border-top: none; }
+  .day + .row, .list-title + .row { border-top: none; }
   .row.pending { opacity: .8; }
   .desc { min-width: 0; }
   .main { overflow-wrap: anywhere; }
   .sub { font-size: 12px; color: var(--secondary-text-color); overflow-wrap: anywhere; }
   .nums { text-align: right; white-space: nowrap; }
-  .footer { display: flex; flex-direction: column; gap: 4px; padding: 0 4px 24px; }
+  .footer { display: flex; flex-direction: column; gap: 6px; padding: 0 4px 24px; }
 `;
 
 customElements.define("enablebanking-statement-panel", EnableBankingStatementPanel);

@@ -3,6 +3,16 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b3] - 2026-11-29
+
+### Added
+- **Several or all accounts on the statement page.** Tick accounts in a list (or "All accounts"); rows show which account they belong to, and in, out, net, opening and closing balance are added up. The running balance per row is shown for a single account only.
+- **Period shortcuts**: month (with arrows), 3 months, this year, last year, all history and a custom period.
+
+### Changed
+- The date fields only appear for a custom period and no longer overflow on iPhone.
+- The `enablebanking/statement/transactions` websocket command takes an `accounts` list instead of `entry_id` and `account_id`.
+
 ## [0.9.0b2] - 2026-11-29
 
 ### Fixed

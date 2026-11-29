@@ -14,6 +14,7 @@ from custom_components.enablebanking.statement import (
     async_remove_panel,
     async_setup_panel,
     build_statement,
+    combine_statements,
     ws_accounts,
     ws_statement,
 )
@@ -134,8 +135,7 @@ async def test_ws_accounts_and_statement(hass, hass_ws_client, bank_entry):
             {
                 "id": 2,
                 "type": "enablebanking/statement/transactions",
-                "entry_id": bank_entry.entry_id,
-                "account_id": "stable-account",
+                "accounts": [{"entry_id": bank_entry.entry_id, "account_id": "stable-account"}],
                 "date_from": "2026-11-01",
                 "date_to": "2026-11-30",
             }
@@ -150,21 +150,84 @@ async def test_ws_accounts_and_statement(hass, hass_ws_client, bank_entry):
 
 async def test_ws_statement_errors(hass, hass_ws_client, bank_entry):
     client = await hass_ws_client(hass)
-    base = {"type": "enablebanking/statement/transactions", "entry_id": bank_entry.entry_id}
+    base = {"type": "enablebanking/statement/transactions"}
+
+    def ref(account):
+        return [{"entry_id": bank_entry.entry_id, "account_id": account}]
+
     await client.send_json(
-        {**base, "id": 1, "account_id": "nope", "date_from": "2026-11-01", "date_to": "2026-11-30"}
+        {
+            **base,
+            "id": 1,
+            "accounts": ref("nope"),
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        }
     )
     assert (await client.receive_json())["error"]["code"] == "not_found"
     await client.send_json(
         {
             **base,
             "id": 2,
-            "account_id": "stable-account",
+            "accounts": ref("stable-account"),
             "date_from": "2026-12-01",
             "date_to": "2026-11-30",
         }
     )
     assert (await client.receive_json())["error"]["code"] == "invalid_format"
+    await client.send_json(
+        {**base, "id": 3, "accounts": [], "date_from": "2026-11-01", "date_to": "2026-11-30"}
+    )
+    assert (await client.receive_json())["error"]["code"] == "invalid_format"
+
+
+def _part(name, rows, total_in, total_out, opening, closing, currency="DKK"):
+    return {
+        "name": name,
+        "currency": currency,
+        "transactions": rows,
+        "pending": [],
+        "total_in": total_in,
+        "total_out": total_out,
+        "opening_balance": opening,
+        "closing_balance": closing,
+        "account": {},
+    }
+
+
+def test_combined_statement_tags_rows_and_sums_totals():
+    a = _part(
+        "Budget",
+        [{"date": "2026-11-05", "amount": "-10.00", "balance": "90.00"}],
+        "0",
+        "-10.00",
+        "100.00",
+        "90.00",
+    )
+    b = _part(
+        "Opsparing",
+        [{"date": "2026-11-07", "amount": "500.00", "balance": "1500.00"}],
+        "500.00",
+        "0",
+        "1000.00",
+        "1500.00",
+    )
+    combined = combine_statements([("e|a", a), ("e|b", b)])
+    assert [r["account_name"] for r in combined["transactions"]] == ["Opsparing", "Budget"]
+    assert all(r["balance"] is None for r in combined["transactions"])
+    assert combined["net"] == "490.00"
+    assert combined["opening_balance"] == "1100.00"
+    assert combined["closing_balance"] == "1590.00"
+    assert combined["currency"] == "DKK"
+    assert combined["mixed_currency"] is False
+
+    single = combine_statements([("e|a", a)])
+    assert single["transactions"][0]["balance"] == "90.00"
+
+    unknown = _part("X", [], "0", "0", None, None, currency="EUR")
+    mixed = combine_statements([("e|a", a), ("e|x", unknown)])
+    assert mixed["opening_balance"] is None
+    assert mixed["mixed_currency"] is True
 
 
 async def test_ws_requires_admin(hass, hass_ws_client, hass_admin_user, bank_entry):

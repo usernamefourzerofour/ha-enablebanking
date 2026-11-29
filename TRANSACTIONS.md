@@ -32,8 +32,10 @@ transactions. Enable Banking's private key and application ID are reused.
 ## Statement page in the sidebar
 
 Administrators get a **Statement** page (**Kontoudtog** in Danish) in the
-sidebar while a bank is loaded. Pick an account, step through months or choose
-a period, and search texts or amounts. Transactions are grouped per day with the
+sidebar while a bank is loaded. Tick one, several or all accounts, step through
+months or pick a period (3 months, this year, last year, all history or a custom
+range), and search texts or amounts. With several accounts each row shows its
+account and the totals are added up. Transactions are grouped per day with the
 amount and the balance after each one; current reservations are listed on top,
 and the period's money in, money out, opening and closing balance are summed up.
 **Download CSV** saves the period from the browser.

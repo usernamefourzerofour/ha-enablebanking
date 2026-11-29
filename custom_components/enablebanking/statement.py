@@ -216,24 +216,105 @@ def build_statement(
     }
 
 
+def _account_statement(
+    hass: HomeAssistant, entry_id: str, stable_id: str, start: date, end: date
+) -> dict[str, Any] | None:
+    """One account's statement, or None when it has no archive."""
+    entry = hass.config_entries.async_get_entry(entry_id)
+    coordinator = getattr(entry, "runtime_data", None) if entry else None
+    if not isinstance(coordinator, EnableBankingCoordinator):
+        return None
+    archive = coordinator.transactions
+    if stable_id not in archive.accounts:
+        return None
+    today = dt_util.now().date()
+    until = max(end, today) + timedelta(days=1)
+    result = archive.query(start, until, stable_id, include_pending=True)
+    rows = result["transactions"]
+    account = (
+        coordinator.data.accounts.get(stable_id) if coordinator.data else None
+    ) or coordinator.cached_account(stable_id)
+    statement = build_statement(
+        [r for r in rows if r.get("status") == "BOOK"],
+        [r for r in rows if r.get("status") != "BOOK"],
+        start,
+        end,
+        account.balance if account else None,
+        account.balance_type if account else None,
+    )
+    fallback = (account.iban or account.name) if account else stable_id[:12]
+    statement["name"] = _account_name(hass, entry_id, stable_id, fallback)
+    statement["currency"] = account.currency if account else ""
+    statement["account"] = result["accounts"].get(stable_id, {})
+    return statement
+
+
+def combine_statements(parts: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """Merge per-account statements into one, newest first.
+
+    Each row is tagged with its account. The per-row balance only makes sense
+    for a single account, so it is dropped when several are combined. Totals
+    and balances are summed; ``mixed_currency`` says when that adds apples and
+    pears.
+    """
+    single = len(parts) == 1
+    transactions: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    total_in = total_out = Decimal(0)
+    opening: Decimal | None = Decimal(0)
+    closing: Decimal | None = Decimal(0)
+    currencies: set[str] = set()
+    for key, part in parts:
+        tag = {"account_key": key, "account_name": part["name"]}
+        for row in part["transactions"]:
+            transactions.append({**row, **tag, **({} if single else {"balance": None})})
+        pending.extend({**row, **tag} for row in part["pending"])
+        total_in += Decimal(part["total_in"])
+        total_out += Decimal(part["total_out"])
+        for name in ("opening_balance", "closing_balance"):
+            value = part[name]
+            current = opening if name == "opening_balance" else closing
+            if value is None or current is None:
+                current = None
+            else:
+                current += Decimal(value)
+            if name == "opening_balance":
+                opening = current
+            else:
+                closing = current
+        if part.get("currency"):
+            currencies.add(part["currency"])
+    transactions.sort(key=lambda r: r["date"], reverse=True)
+    pending.sort(key=lambda r: r.get("date") or "9999", reverse=True)
+    return {
+        "transactions": transactions,
+        "pending": pending,
+        "total_in": format(total_in, "f"),
+        "total_out": format(total_out, "f"),
+        "net": format(total_in + total_out, "f"),
+        "opening_balance": None if opening is None else format(opening, ".2f"),
+        "closing_balance": None if closing is None else format(closing, ".2f"),
+        "currency": next(iter(currencies)) if len(currencies) == 1 else "",
+        "mixed_currency": len(currencies) > 1,
+        "accounts": {key: part["account"] for key, part in parts},
+    }
+
+
+_ACCOUNT_REF = vol.Schema({vol.Required("entry_id"): str, vol.Required("account_id"): str})
+
+
 @require_admin
 @websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/statement/transactions",
-        vol.Required("entry_id"): str,
-        vol.Required("account_id"): str,
+        vol.Required("accounts"): [_ACCOUNT_REF],
         vol.Required("date_from"): str,
         vol.Required("date_to"): str,
     }
 )
 @callback
 def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
-    """Return one account's statement for a period, read from the archive."""
-    entry = hass.config_entries.async_get_entry(msg["entry_id"])
-    coordinator = getattr(entry, "runtime_data", None) if entry else None
-    if not isinstance(coordinator, EnableBankingCoordinator):
-        connection.send_error(msg["id"], "not_found", "Bank entry is not loaded")
-        return
+    """Return a statement for one or more accounts over a period, from the archive."""
     try:
         start = date.fromisoformat(msg["date_from"])
         end = date.fromisoformat(msg["date_to"])
@@ -243,28 +324,16 @@ def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[st
     if start > end:
         connection.send_error(msg["id"], "invalid_format", "date_from is after date_to")
         return
-    archive = coordinator.transactions
-    stable_id = msg["account_id"]
-    if stable_id not in archive.accounts:
-        connection.send_error(msg["id"], "not_found", "No transaction archive for this account")
+    if not msg["accounts"]:
+        connection.send_error(msg["id"], "invalid_format", "Select at least one account")
         return
-
-    today = dt_util.now().date()
-    until = max(end, today) + timedelta(days=1)
-    result = archive.query(start, until, stable_id, include_pending=True)
-    rows = result["transactions"]
-    booked = [r for r in rows if r.get("status") == "BOOK"]
-    pending = [r for r in rows if r.get("status") != "BOOK"]
-    account = (
-        coordinator.data.accounts.get(stable_id) if coordinator.data else None
-    ) or coordinator.cached_account(stable_id)
-    statement = build_statement(
-        booked,
-        pending,
-        start,
-        end,
-        account.balance if account else None,
-        account.balance_type if account else None,
-    )
-    statement["account"] = result["accounts"].get(stable_id, {})
-    connection.send_result(msg["id"], statement)
+    parts: list[tuple[str, dict[str, Any]]] = []
+    for ref in msg["accounts"]:
+        part = _account_statement(hass, ref["entry_id"], ref["account_id"], start, end)
+        if part is None:
+            connection.send_error(
+                msg["id"], "not_found", "No transaction archive for a selected account"
+            )
+            return
+        parts.append((f"{ref['entry_id']}|{ref['account_id']}", part))
+    connection.send_result(msg["id"], combine_statements(parts))
