@@ -17,6 +17,8 @@ Home Assistant, not yet against a live Sydbank account.
    **Activate by linking accounts** in its control panel.
 3. Under **Settings → Devices & services → Enable Banking**, open the bank entry's
    **Configure** options and enable **Store transactions and reservations locally**.
+   Optionally raise **Fetch history for (days)** to ask for more than 90 days (see
+   *Older history* below).
 4. Collection begins at the next scheduled poll (or a startup catch-up when due).
    For a first test, `enablebanking.refresh` requests a balance refresh and checks
    whether a transaction fetch is due. It does not bypass transaction backoff.
@@ -119,7 +121,16 @@ examples do not schedule anything until you add them to your own HA instance.
 ## Storage, synchronisation and limitations
 
 - Transactions are opt-in. The first request covers 90 calendar days including
-  today; the bank may return less. No automatic request for older history is made.
+  today; the bank may return less.
+- **Older history.** Set **Fetch history for (days)** in **Configure** above 90 (up
+  to 3650) to ask for older transactions. After a successful poll the archive asks
+  once per consent for the older window, and if the bank refuses it, straight away
+  for shorter ones (5 years, 2 years, 1 year, 180 days) while the four-per-day cap
+  allows. Many banks release more than 90 days only right after you log in with
+  the bank, so for the best result: reauthorise, then run `enablebanking.refresh`
+  at once. Refused windows are tried again after the next reauthorisation. The
+  sensor attributes `transactions_history_from` and `transactions_backfill_error`
+  show how far back the archive reaches and why it could not go further.
 - Further requests start 14 days before the last successful sync and end today
   (API dates use UTC). This overlaps recent history and catches up after downtime;
   it does not detect corrections older than that overlap.
@@ -151,8 +162,14 @@ examples do not schedule anything until you add them to your own HA instance.
   atomic writes. It is not encrypted by the integration. HA backups containing the
   configuration include sensitive banking data and access credentials.
 - Booked history is retained without automatic expiry. Disabling collection keeps
-  history; removing the bank entry deletes its transaction archive. CSV files are
-  retained until you delete them. Re-enabling continues from the last successful sync.
+  history. CSV files are retained until you delete them. Re-enabling continues from
+  the last successful sync.
+- **Removing the bank entry keeps its history** by default (**Keep transaction
+  history when this bank is removed** in **Configure**). The history moves to
+  `.storage/enablebanking.transactions_retained` and is picked up again when the
+  same bank account is added back, also after a full reinstall of the integration.
+  Turn the option off before removing the bank to delete the history with it, or
+  delete that file to erase kept history.
 - Full transaction payloads, JWTs, and API response bodies are not logged. Service
   responses can still appear in automation traces; use the export action when only
   a filename is needed.

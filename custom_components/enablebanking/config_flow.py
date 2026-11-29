@@ -16,6 +16,9 @@ from homeassistant.config_entries import (
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     SelectOptionDict,
     SelectSelector,
     SelectSelectorConfig,
@@ -55,7 +58,13 @@ from .errors import (
     EnableBankingSessionError,
 )
 from .jwt_helper import mint_jwt
-from .transactions import CONF_TRANSACTIONS
+from .transactions import (
+    CONF_HISTORY_DAYS,
+    CONF_KEEP_ON_REMOVE,
+    CONF_TRANSACTIONS,
+    INITIAL_DAYS,
+    MAX_HISTORY_DAYS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -672,14 +681,33 @@ class EnableBankingOptionsFlow(OptionsFlowWithReload):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
+            user_input[CONF_HISTORY_DAYS] = int(user_input.get(CONF_HISTORY_DAYS, INITIAL_DAYS))
+            user_input.setdefault(CONF_KEEP_ON_REMOVE, True)
             return self.async_create_entry(title="", data=user_input)
+        options = self.config_entry.options
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(
                 {
                     vol.Required(
                         CONF_TRANSACTIONS,
-                        default=self.config_entry.options.get(CONF_TRANSACTIONS, False),
+                        default=options.get(CONF_TRANSACTIONS, False),
+                    ): bool,
+                    vol.Required(
+                        CONF_HISTORY_DAYS,
+                        default=options.get(CONF_HISTORY_DAYS, INITIAL_DAYS),
+                    ): NumberSelector(
+                        NumberSelectorConfig(
+                            min=INITIAL_DAYS,
+                            max=MAX_HISTORY_DAYS,
+                            step=1,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="days",
+                        )
+                    ),
+                    vol.Required(
+                        CONF_KEEP_ON_REMOVE,
+                        default=options.get(CONF_KEEP_ON_REMOVE, True),
                     ): bool,
                 }
             ),

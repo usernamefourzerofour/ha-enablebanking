@@ -30,7 +30,26 @@ from .errors import (
 )
 
 CONF_TRANSACTIONS = "transactions_enabled"
+CONF_HISTORY_DAYS = "history_days"
+CONF_KEEP_ON_REMOVE = "keep_archive_on_remove"
 INITIAL_DAYS = 90
+MAX_HISTORY_DAYS = 3650
+# Older history is asked for in shrinking steps: when a bank refuses one
+# window, the next attempt asks for a shorter one. Each step is one request.
+BACKFILL_STEPS = (3650, 1825, 730, 365, 180)
+RETAINED_KEY = f"{DOMAIN}.transactions_retained"
+# Fields that describe one config entry's polling, not the account's history.
+_VOLATILE_FIELDS = (
+    "attempts",
+    "last_attempt",
+    "session_uid",
+    "pending",
+    "last_error",
+    "last_success",
+    "backfill_session",
+    "backfill_refused",
+    "backfill_error",
+)
 OVERLAP_DAYS = 14
 POLL_INTERVAL = timedelta(hours=4)
 
@@ -170,13 +189,18 @@ class TransactionArchive:
         if await reader.async_load() != snapshot:
             raise OSError("Transaction archive could not be persisted")
 
-    async def async_sync(self, client: EnableBankingClient, now: datetime) -> None:
+    async def async_sync(
+        self, client: EnableBankingClient, now: datetime, history_days: int = INITIAL_DAYS
+    ) -> None:
         """Poll at most four times per rolling 24 h; persist attempts before I/O.
 
         Each account is committed only after all pages validate. A failure for
-        one account does not prevent other accounts from being fetched.
+        one account does not prevent other accounts from being fetched. After a
+        successful poll, older history is requested once per consent when
+        ``history_days`` reaches further back than the archive does.
         """
         async with self._lock:
+            await self._async_adopt_retained(list(client.current_accounts))
             for stable_id, uid in client.current_accounts.items():
                 account = self.accounts.setdefault(stable_id, {"records": {}})
                 attempts = [
@@ -254,6 +278,154 @@ class TransactionArchive:
                         raise
                     continue
                 await self._save()
+            await self._async_backfill(client, now, history_days)
+
+    async def _async_backfill(
+        self, client: EnableBankingClient, now: datetime, history_days: int
+    ) -> None:
+        """Ask for history older than the archive holds, one window per account.
+
+        Runs only for accounts whose regular poll succeeded under the current
+        consent, and counts against the same four-per-24-hours cap. A bank that
+        refuses a window is asked for a shorter one straight away while the cap
+        allows; refused windows are retried after the next reauthorisation,
+        because many banks only release older history right after strong
+        customer authentication.
+        """
+        history_days = max(INITIAL_DAYS, min(int(history_days), MAX_HISTORY_DAYS))
+        for stable_id, uid in client.current_accounts.items():
+            account = self.accounts.get(stable_id)
+            if (
+                not account
+                or account.get("session_uid") != uid
+                or account.get("last_error")
+                or not account.get("requested_from")
+            ):
+                continue
+            await self._async_backfill_account(client, stable_id, uid, now, history_days)
+
+    async def _async_backfill_account(
+        self,
+        client: EnableBankingClient,
+        stable_id: str,
+        uid: str,
+        now: datetime,
+        history_days: int,
+    ) -> None:
+        """Try ever shorter windows in one go, until one works or the cap is hit.
+
+        Trying them in one go matters: banks that only release older history
+        right after strong customer authentication close that window again soon.
+        """
+        end = now.date()
+        while True:
+            account = self.accounts[stable_id]
+            covered_from = date.fromisoformat(account["requested_from"])
+            if account.get("backfill_session") != uid:
+                account["backfill_session"] = uid
+                account["backfill_refused"] = []
+            refused = set(account.get("backfill_refused", []))
+            steps = sorted({history_days, *(d for d in BACKFILL_STEPS if d < history_days)})
+            candidates = [
+                days
+                for days in reversed(steps)
+                if days not in refused and end - timedelta(days=days - 1) < covered_from
+            ]
+            if not candidates:
+                return
+            attempts = [
+                value
+                for value in account.get("attempts", [])
+                if now - datetime.fromisoformat(value) < timedelta(days=1)
+            ]
+            if len(attempts) >= 4:
+                return
+            days = candidates[0]
+            start = end - timedelta(days=days - 1)
+            stop = covered_from - timedelta(days=1)
+            account["attempts"] = [*attempts, now.isoformat()]
+            account["backfill_error"] = "interrupted"
+            await self._save()
+            try:
+                raw = await client.async_get_transactions_complete(uid, start, stop)
+                records = merge_records(account["records"], raw, start, stop)
+            except (EnableBankingAuthenticationError, EnableBankingSessionError):
+                account["backfill_error"] = "reauth_required"
+            except EnableBankingRateLimitError:
+                account["backfill_error"] = "rate_limited"
+            except EnableBankingConnectionError:
+                account["backfill_error"] = "network"
+            except (EnableBankingAPIError, ValueError):
+                account["backfill_refused"] = sorted(refused | {days})
+                account["backfill_error"] = f"refused_{days}_days"
+                await self._save()
+                continue
+            else:
+                updated = {
+                    **account,
+                    "records": records,
+                    "requested_from": start.isoformat(),
+                    "backfill_error": "",
+                }
+                self.accounts[stable_id] = updated
+                try:
+                    await self._save()
+                except Exception:
+                    self.accounts[stable_id] = account
+                    raise
+                return
+            await self._save()
+            return
+
+    async def _async_adopt_retained(self, stable_ids: list[str]) -> None:
+        """Take over history kept from a removed entry for the same bank account."""
+        missing = [key for key in stable_ids if key not in self.accounts]
+        if not missing:
+            return
+        retained = RetainedArchive(self._store.hass)
+        await retained.async_load()
+        adopted = [key for key in missing if key in retained.accounts]
+        if not adopted:
+            return
+        for key in adopted:
+            kept = retained.accounts[key]
+            self.accounts[key] = {
+                "records": deepcopy(kept.get("records", {})),
+                "retained_from": kept.get("requested_from"),
+            }
+        await self._save()
+        for key in adopted:
+            retained.accounts.pop(key, None)
+        await retained.async_save()
+
+    async def async_retain(self) -> None:
+        """Move this archive's history into the retained store, then delete it.
+
+        Used when a bank entry is removed with "keep the archive" on. History of
+        the same bank account already in the retained store is merged, never
+        replaced. Polling state and reservations are dropped.
+        """
+        await self.async_load()
+        if self.accounts:
+            retained = RetainedArchive(self._store.hass)
+            await retained.async_load()
+            for key, account in self.accounts.items():
+                kept = {k: v for k, v in account.items() if k not in _VOLATILE_FIELDS}
+                previous = retained.accounts.get(key)
+                if previous:
+                    kept["records"] = {**previous.get("records", {}), **kept.get("records", {})}
+                    froms = [
+                        value
+                        for value in (_history_from(previous), _history_from(account))
+                        if value
+                    ]
+                    kept["requested_from"] = min(froms) if froms else None
+                else:
+                    kept["requested_from"] = _history_from(account)
+                kept.pop("retained_from", None)
+                retained.accounts[key] = kept
+            await retained.async_save()
+        await self.async_remove()
 
     def status(self, stable_id: str) -> dict[str, Any]:
         account = self.accounts.get(stable_id, {})
@@ -262,6 +434,8 @@ class TransactionArchive:
             "pending_transactions_count": len(account.get("pending", [])),
             "transactions_last_sync": account.get("last_success"),
             "transactions_last_error": account.get("last_error", "not_synced"),
+            "transactions_history_from": _history_from(account),
+            "transactions_backfill_error": account.get("backfill_error", ""),
         }
 
     def query(
@@ -295,6 +469,40 @@ class TransactionArchive:
                         rows.append({"account_id": key, "record_id": f"pending:{index}", **row})
         rows.sort(key=lambda row: (row["date"], row["account_id"], row["record_id"]))
         return deepcopy({"transactions": rows, "accounts": status, "count": len(rows)})
+
+
+def _history_from(account: dict[str, Any]) -> str | None:
+    """The earliest day the archive asked the bank for, including kept history."""
+    values = [v for v in (account.get("requested_from"), account.get("retained_from")) if v]
+    return min(values) if values else None
+
+
+class RetainedArchive:
+    """History kept after its bank entry was removed, keyed by stable account id.
+
+    One store for the whole integration, so a re-added bank picks its history up
+    again. Delete ``.storage/enablebanking.transactions_retained`` to erase it.
+    """
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict[str, Any]] = Store(
+            hass, 1, RETAINED_KEY, private=True, atomic_writes=True
+        )
+        self.accounts: dict[str, Any] = {}
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load()
+        if data is not None:
+            if not isinstance(data.get("accounts"), dict):
+                raise ValueError("Invalid retained transaction archive")
+            self.accounts = data["accounts"]
+
+    async def async_save(self) -> None:
+        snapshot = deepcopy({"accounts": self.accounts})
+        await self._store.async_save(snapshot)
+        reader: Store[dict[str, Any]] = Store(self._store.hass, 1, self._store.key)
+        if await reader.async_load() != snapshot:
+            raise OSError("Retained transaction archive could not be persisted")
 
 
 def render_csv(rows: list[dict[str, Any]]) -> str:

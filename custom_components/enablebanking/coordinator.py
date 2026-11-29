@@ -61,7 +61,7 @@ from .errors import (
 )
 from .jwt_helper import jwt_seconds_remaining, mint_jwt
 from .models import AccountBalance, EnableBankingData
-from .transactions import CONF_TRANSACTIONS, TransactionArchive
+from .transactions import CONF_HISTORY_DAYS, CONF_TRANSACTIONS, INITIAL_DAYS, TransactionArchive
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -345,7 +345,11 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
 
         if self.config_entry.options.get(CONF_TRANSACTIONS, False):
             try:
-                await self.transactions.async_sync(self.client, now)
+                await self.transactions.async_sync(
+                    self.client,
+                    now,
+                    int(self.config_entry.options.get(CONF_HISTORY_DAYS, INITIAL_DAYS)),
+                )
             except (EnableBankingAuthenticationError, EnableBankingSessionError):
                 self.config_entry.async_start_reauth(self.hass)
             except (OSError, ValueError):

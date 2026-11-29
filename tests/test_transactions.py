@@ -14,6 +14,7 @@ from custom_components.enablebanking.errors import (
     EnableBankingRateLimitError,
 )
 from custom_components.enablebanking.transactions import (
+    RetainedArchive,
     TransactionArchive,
     merge_records,
     normalise,
@@ -228,3 +229,153 @@ async def test_repeated_pending_reference_is_not_counted_twice(hass):
     archive = TransactionArchive(hass, "pending-duplicate")
     await archive.async_sync(bank, NOW)
     assert archive.query(START, END, include_pending=True)["count"] == 1
+
+
+def dated(reference, day):
+    return transaction(reference, booking_date=day)
+
+
+async def test_backfill_fetches_older_history_once(hass):
+    bank = client([transaction()])
+    archive = TransactionArchive(hass, "backfill")
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        [dated("old", "2020-01-15")],
+    ]
+    await archive.async_sync(bank, NOW, 3650)
+    calls = bank.async_get_transactions_complete.await_args_list
+    assert calls[0].args == ("uid-1", date(2026, 7, 6), END)
+    assert calls[1].args == ("uid-1", END - timedelta(days=3649), date(2026, 7, 5))
+    assert archive.query(date(2020, 1, 1), END)["count"] == 2
+    status = archive.status("stable-account")
+    assert status["transactions_history_from"] == (END - timedelta(days=3649)).isoformat()
+    assert status["transactions_backfill_error"] == ""
+    # Covered now: the next poll only asks for the recent overlap window.
+    bank.async_get_transactions_complete.side_effect = None
+    bank.async_get_transactions_complete.return_value = [transaction()]
+    await archive.async_sync(bank, NOW + timedelta(hours=5), 3650)
+    assert bank.async_get_transactions_complete.await_count == 3
+
+
+async def test_backfill_steps_down_within_the_daily_cap(hass):
+    archive = TransactionArchive(hass, "step-down")
+    bank = client([])
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        EnableBankingAPIError("too old"),
+        EnableBankingAPIError("too old"),
+        [dated("older", "2025-01-10")],
+    ]
+    await archive.async_sync(bank, NOW, 3650)
+    starts = [c.args[1] for c in bank.async_get_transactions_complete.await_args_list]
+    assert starts[1:] == [
+        END - timedelta(days=3649),
+        END - timedelta(days=1824),
+        END - timedelta(days=729),
+    ]
+    status = archive.status("stable-account")
+    assert status["transactions_history_from"] == (END - timedelta(days=729)).isoformat()
+    assert archive.query(date(2025, 1, 1), END)["count"] == 2
+
+
+async def test_refused_backfill_waits_for_new_consent(hass):
+    archive = TransactionArchive(hass, "refused")
+    bank = client([])
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        EnableBankingAPIError("no"),
+        EnableBankingAPIError("no"),
+        EnableBankingAPIError("no"),
+    ]
+    await archive.async_sync(bank, NOW, 3650)
+    assert bank.async_get_transactions_complete.await_count == 4  # daily cap reached
+    assert archive.status("stable-account")["transactions_backfill_error"] == "refused_730_days"
+    # Next day: the remaining shorter windows are tried, refused ones are not.
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        EnableBankingAPIError("no"),
+        EnableBankingAPIError("no"),
+        [transaction()],
+    ]
+    await archive.async_sync(bank, NOW + timedelta(days=1, hours=1), 3650)
+    assert bank.async_get_transactions_complete.await_count == 7
+    await archive.async_sync(bank, NOW + timedelta(days=1, hours=6), 3650)
+    assert bank.async_get_transactions_complete.await_count == 8  # regular poll only
+    # A new consent tries the longest window again.
+    bank.current_accounts = {"stable-account": "uid-2"}
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        [dated("old", "2018-03-01")],
+    ]
+    await archive.async_sync(bank, NOW + timedelta(days=3), 3650)
+    assert bank.async_get_transactions_complete.await_args_list[-1].args[0] == "uid-2"
+    assert archive.query(date(2018, 1, 1), END)["count"] == 2
+
+
+async def test_rate_limited_backfill_is_not_counted_as_refused(hass):
+    archive = TransactionArchive(hass, "backfill-rate")
+    bank = client([])
+    bank.async_get_transactions_complete.side_effect = [
+        [transaction()],
+        EnableBankingRateLimitError("slow down"),
+    ]
+    await archive.async_sync(bank, NOW, 365)
+    assert bank.async_get_transactions_complete.await_count == 2
+    assert archive.accounts["stable-account"]["backfill_refused"] == []
+    assert archive.status("stable-account")["transactions_backfill_error"] == "rate_limited"
+
+
+async def test_default_history_makes_no_backfill_call(hass):
+    bank = client([transaction()])
+    archive = TransactionArchive(hass, "no-backfill")
+    await archive.async_sync(bank, NOW)
+    assert bank.async_get_transactions_complete.await_count == 1
+
+
+async def test_retained_history_survives_removal_and_returns(hass):
+    bank = client([transaction(), dated("older", "2026-08-01")])
+    archive = TransactionArchive(hass, "first-entry")
+    await archive.async_sync(bank, NOW)
+    await archive.async_retain()
+
+    gone = TransactionArchive(hass, "first-entry")
+    await gone.async_load()
+    assert gone.accounts == {}
+    retained = RetainedArchive(hass)
+    await retained.async_load()
+    kept = retained.accounts["stable-account"]
+    assert set(kept["records"]) == {"ref:bank-1", "ref:older"}
+    assert "attempts" not in kept and "pending" not in kept
+
+    # The same bank account added again under a new entry picks it up.
+    later = NOW + timedelta(days=30)
+    bank.async_get_transactions_complete.return_value = [dated("new", "2026-10-30")]
+    readded = TransactionArchive(hass, "second-entry")
+    await readded.async_sync(bank, later)
+    result = readded.query(date(2026, 7, 1), later.date())
+    assert {row["record_id"] for row in result["transactions"]} == {
+        "ref:bank-1",
+        "ref:older",
+        "ref:new",
+    }
+    assert readded.status("stable-account")["transactions_history_from"] == "2026-07-06"
+    emptied = RetainedArchive(hass)
+    await emptied.async_load()
+    assert emptied.accounts == {}
+
+
+async def test_retaining_twice_merges_instead_of_replacing(hass):
+    bank = client([dated("a", "2026-09-10")])
+    first = TransactionArchive(hass, "entry-a")
+    await first.async_sync(bank, NOW)
+    await first.async_retain()
+    other = client([dated("b", "2026-09-20")])
+    other.current_accounts = {"stable-account": "uid-9"}
+    second = TransactionArchive(hass, "entry-b")
+    second.accounts = {}  # does not adopt: simulate an archive made before retention
+    second._async_adopt_retained = AsyncMock()
+    await second.async_sync(other, NOW)
+    await second.async_retain()
+    retained = RetainedArchive(hass)
+    await retained.async_load()
+    assert set(retained.accounts["stable-account"]["records"]) == {"ref:a", "ref:b"}

@@ -16,7 +16,7 @@ from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
 from .transaction_services import SERVICES, async_register_transaction_services
-from .transactions import TransactionArchive
+from .transactions import CONF_KEEP_ON_REMOVE, TransactionArchive
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,5 +122,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> None:
-    """Deleting a bank entry deletes its private transaction archive, not exports."""
-    await TransactionArchive(hass, entry.entry_id).async_remove()
+    """Keep the bank's transaction history, or delete it when the user opted out.
+
+    Kept history moves to ``.storage/enablebanking.transactions_retained`` and is
+    picked up again when the same bank account is added back. CSV exports are
+    never touched.
+    """
+    archive = TransactionArchive(hass, entry.entry_id)
+    if entry.options.get(CONF_KEEP_ON_REMOVE, True):
+        await archive.async_retain()
+    else:
+        await archive.async_remove()

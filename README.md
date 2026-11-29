@@ -1,4 +1,4 @@
-> **Transaction extension (0.8.0b1):** Adds opt-in local transaction history,
+> **Transaction extension (0.8.0b2):** Adds opt-in local transaction history,
 > current reservations, and the admin-only `get_archived_transactions` and
 > `export_transactions` actions, on top of upstream 0.7.1. See
 > [TRANSACTIONS.md](TRANSACTIONS.md) for installation, automations and limitations.

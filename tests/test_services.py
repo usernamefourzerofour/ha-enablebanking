@@ -15,7 +15,12 @@ from custom_components.enablebanking.config_flow import EnableBankingConfigFlow
 from custom_components.enablebanking.coordinator import EnableBankingCoordinator
 from custom_components.enablebanking.errors import EnableBankingAuthenticationError
 from custom_components.enablebanking.transaction_services import async_register_transaction_services
-from custom_components.enablebanking.transactions import CONF_TRANSACTIONS, TransactionArchive
+from custom_components.enablebanking.transactions import (
+    CONF_HISTORY_DAYS,
+    CONF_KEEP_ON_REMOVE,
+    CONF_TRANSACTIONS,
+    TransactionArchive,
+)
 
 NOW = datetime(2026, 10, 3, 12, tzinfo=UTC)
 
@@ -155,7 +160,15 @@ async def test_options_exposes_opt_in(hass, bank_entry):
     form = await flow.async_step_init()
     assert form["type"] == "form"
     saved = await flow.async_step_init({CONF_TRANSACTIONS: False})
-    assert saved["data"] == {CONF_TRANSACTIONS: False}
+    assert saved["data"] == {
+        CONF_TRANSACTIONS: False,
+        CONF_HISTORY_DAYS: 90,
+        CONF_KEEP_ON_REMOVE: True,
+    }
+    saved = await flow.async_step_init(
+        {CONF_TRANSACTIONS: True, CONF_HISTORY_DAYS: 3650.0, CONF_KEEP_ON_REMOVE: False}
+    )
+    assert saved["data"][CONF_HISTORY_DAYS] == 3650
 
 
 async def test_coordinator_opt_out_and_transaction_auth_failure(hass, bank_entry):

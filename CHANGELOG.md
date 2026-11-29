@@ -3,6 +3,15 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.8.0b2] - 2026-11-29
+
+### Added
+- **Older transaction history.** New option **Fetch history for (days)** (90-3650). The archive asks the bank once per consent for history older than it holds, stepping down to shorter windows when the bank refuses. New sensor attributes `transactions_history_from` and `transactions_backfill_error`.
+- **History survives removing the bank.** New option **Keep transaction history when this bank is removed**, on by default. Kept history moves to `.storage/enablebanking.transactions_retained` and returns when the same bank account is added again.
+
+### Changed
+- Removing a bank entry no longer deletes its transaction history unless the new option is turned off.
+
 ## [0.8.0b1] - 2026-11-28
 
 Fork of upstream 0.7.1 with the local transaction extension (see [TRANSACTIONS.md](TRANSACTIONS.md)).
