@@ -10,6 +10,7 @@ import json
 import os
 import tempfile
 from collections import Counter
+from collections.abc import Mapping
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
@@ -20,7 +21,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 
 from .api import EnableBankingClient
-from .const import DOMAIN
+from .const import CONF_ASPSP_COUNTRY, CONF_ASPSP_NAME, CONF_PSU_TYPE, DOMAIN
 from .errors import (
     EnableBankingAPIError,
     EnableBankingAuthenticationError,
@@ -30,9 +31,38 @@ from .errors import (
 )
 
 CONF_TRANSACTIONS = "transactions_enabled"
+CONF_RESTORED_ARCHIVES = "restored_archive_entries"
 INITIAL_DAYS = 90
 OVERLAP_DAYS = 14
 POLL_INTERVAL = timedelta(hours=4)
+
+
+def _archive_scope(entry_data: Mapping[str, Any]) -> str:
+    return json.dumps(
+        [entry_data.get(key, "") for key in (CONF_ASPSP_COUNTRY, CONF_ASPSP_NAME, CONF_PSU_TYPE)]
+    )
+
+
+def _retired_archives(hass: HomeAssistant) -> Store[dict[str, list[str]]]:
+    return Store(hass, 1, f"{DOMAIN}.retired_archives", private=True, atomic_writes=True)
+
+
+async def async_retain_archive(
+    hass: HomeAssistant, entry_id: str, entry_data: Mapping[str, Any]
+) -> None:
+    """Keep the per-entry file and index it for recovery after removal."""
+    archive = TransactionArchive(hass, entry_id)
+    await archive.async_load()
+    if not archive.accounts:
+        return
+    lock: asyncio.Lock = hass.data.setdefault(f"{DOMAIN}_retired_archives_lock", asyncio.Lock())
+    async with lock:
+        store = _retired_archives(hass)
+        index = await store.async_load() or {}
+        entries = index.setdefault(_archive_scope(entry_data), [])
+        if entry_id not in entries:
+            entries.append(entry_id)
+            await store.async_save(index)
 
 
 def _date(value: Any) -> str:
@@ -160,6 +190,65 @@ class TransactionArchive:
 
     async def async_remove(self) -> None:
         await self._store.async_remove()
+
+    async def async_restore_accounts(
+        self,
+        hass: HomeAssistant,
+        entry_id: str,
+        entry_data: Mapping[str, Any],
+        stable_ids: set[str],
+    ) -> list[str]:
+        """Import previous history only for currently authorised account IDs."""
+        index = await _retired_archives(hass).async_load() or {}
+        restored_from: list[str] = []
+        async with self._lock:
+            previous_accounts = deepcopy(self.accounts)
+            for old_entry_id in reversed(index.get(_archive_scope(entry_data), [])):
+                if old_entry_id == entry_id or hass.config_entries.async_get_entry(old_entry_id):
+                    continue
+                old = TransactionArchive(hass, old_entry_id)
+                try:
+                    await old.async_load()
+                except ValueError:
+                    continue
+                shared = stable_ids.intersection(old.accounts)
+                if not shared:
+                    continue
+                if set(old.accounts) == stable_ids:
+                    restored_from.append(old_entry_id)
+                for stable_id in shared:
+                    old_account = old.accounts[stable_id]
+                    if stable_id not in self.accounts:
+                        self.accounts[stable_id] = {
+                            **old_account,
+                            "pending": [],
+                            "restored_archives": [
+                                *old_account.get("restored_archives", []),
+                                old_entry_id,
+                            ],
+                        }
+                        continue
+                    current = self.accounts[stable_id]
+                    imported = current.get("restored_archives", [])
+                    if old_entry_id in imported:
+                        continue
+                    current["records"] = {**old_account.get("records", {}), **current["records"]}
+                    current["restored_archives"] = [*imported, old_entry_id]
+                    attempts = set(old_account.get("attempts", [])) | set(
+                        current.get("attempts", [])
+                    )
+                    current["attempts"] = sorted(attempts)
+                    if oldest := old_account.get("requested_from"):
+                        current["requested_from"] = min(
+                            oldest, current.get("requested_from", oldest)
+                        )
+            if self.accounts != previous_accounts:
+                try:
+                    await self._save()
+                except (OSError, ValueError):
+                    self.accounts = previous_accounts
+                    raise
+        return restored_from
 
     async def _save(self) -> None:
         snapshot = deepcopy({"accounts": self.accounts})

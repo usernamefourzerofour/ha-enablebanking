@@ -16,7 +16,7 @@ from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
 from .transaction_services import SERVICES, async_register_transaction_services
-from .transactions import TransactionArchive
+from .transactions import async_retain_archive
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,5 +122,5 @@ async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> None:
-    """Deleting a bank entry deletes its private transaction archive, not exports."""
-    await TransactionArchive(hass, entry.entry_id).async_remove()
+    """Retain transaction history if the bank is connected again."""
+    await async_retain_archive(hass, entry.entry_id, entry.data)
