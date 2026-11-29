@@ -137,14 +137,15 @@ examples do not schedule anything until you add them to your own HA instance.
   today; the bank may return less.
 - **Older history.** **Fetch history for (days)** in **Configure** defaults to 3650
   (10 years), so the archive asks for as much as the bank will give. Set it to 90 to
-  never ask for more than banks always allow. After a successful poll the archive asks
-  once per consent for the older window, and if the bank refuses it, straight away
-  for shorter ones (5 years, 2 years, 1 year, 180 days) while the four-per-day cap
-  allows. Many banks release more than 90 days only right after you log in with
-  the bank, so for the best result: reauthorise, then run `enablebanking.refresh`
-  at once. Refused windows are tried again after the next reauthorisation. The
-  sensor attributes `transactions_history_from` and `transactions_backfill_error`
-  show how far back the archive reaches and why it could not go further.
+  never ask for more than banks always allow. The older window is asked for by the
+  regular poll itself, so it costs no extra bank request. If the bank refuses, the
+  next poll asks for less (5 years, 2 years, 1 year, 180 days) and finally only for
+  the regular window. Refused windows are tried again after the next
+  reauthorisation, and a new consent is polled at once even when the day's four
+  polls are used: many banks release more than 90 days only right after you log in
+  with the bank. The sensor attributes `transactions_history_from` and
+  `transactions_backfill_error` show how far back the archive reaches and why it
+  could not go further.
 - Further requests start 14 days before the last successful sync and end today
   (API dates use UTC). This overlaps recent history and catches up after downtime;
   it does not detect corrections older than that overlap.

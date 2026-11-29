@@ -3,6 +3,12 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b2] - 2026-11-29
+
+### Fixed
+- **Older history was never fetched.** It was asked for in an extra request, but the four scheduled polls already use the four requests a day allowed per account. The regular poll now asks for the longer window itself and steps down one poll at a time when the bank refuses.
+- **A new consent waited for the daily cap.** The first poll after reauthorisation now runs at once, which is when banks most often release older history.
+
 ## [0.9.0b1] - 2026-11-29
 
 ### Added

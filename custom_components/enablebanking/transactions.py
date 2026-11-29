@@ -199,10 +199,17 @@ class TransactionArchive:
         """Poll at most four times per rolling 24 h; persist attempts before I/O.
 
         Each account is committed only after all pages validate. A failure for
-        one account does not prevent other accounts from being fetched. After a
-        successful poll, older history is requested once per consent when
-        ``history_days`` reaches further back than the archive does.
+        one account does not prevent other accounts from being fetched.
+
+        When ``history_days`` reaches further back than the archive does, the
+        regular poll itself asks for the longer window, so older history costs
+        no extra request. If the bank refuses, the next poll asks for a shorter
+        window (5 years, 2 years, 1 year, 180 days) and finally the regular one.
+        Refused windows are tried again after the next reauthorisation, because
+        many banks only release older history right after strong customer
+        authentication, and a new consent is polled straight away.
         """
+        history_days = max(INITIAL_DAYS, min(int(history_days), MAX_HISTORY_DAYS))
         async with self._lock:
             await self._async_adopt_retained(list(client.current_accounts))
             for stable_id, uid in client.current_accounts.items():
@@ -212,10 +219,13 @@ class TransactionArchive:
                     for value in account.get("attempts", [])
                     if now - datetime.fromisoformat(value) < timedelta(days=1)
                 ]
-                if len(attempts) >= 4:
-                    continue
                 attempt = account.get("last_attempt")
                 new_consent = account.get("session_uid") != uid
+                # A fresh consent is polled at once even when the day's four polls
+                # are used: the user just authenticated, and that is when banks
+                # release older history. A refusal is a 429, handled below.
+                if len(attempts) >= 4 and not new_consent:
+                    continue
                 if (
                     attempt
                     and not new_consent
@@ -229,6 +239,9 @@ class TransactionArchive:
                     if last_success
                     else end - timedelta(days=INITIAL_DAYS - 1)
                 )
+                history = _history_window(account, uid, end, start, history_days)
+                if history is not None:
+                    start = end - timedelta(days=history - 1)
                 account["attempts"] = [*attempts, now.isoformat()]
                 account["last_attempt"] = now.isoformat()
                 account["session_uid"] = uid
@@ -263,17 +276,29 @@ class TransactionArchive:
                 except EnableBankingConnectionError:
                     account["last_error"] = "network"
                 except (EnableBankingAPIError, ValueError):
-                    account["last_error"] = "invalid_response"
+                    if history is not None:
+                        # The longer window was refused; the next poll asks for less.
+                        refused = set(account.get("backfill_refused", []))
+                        account["backfill_refused"] = sorted(refused | {history})
+                        account["backfill_error"] = f"refused_{history}_days"
+                        account["last_error"] = "history_refused"
+                    else:
+                        account["last_error"] = "invalid_response"
                 else:
+                    previous_from = account.get("requested_from")
                     updated = {
                         **account,
                         "records": records,
                         "pending": pending,
                         "last_success": now.isoformat(),
                         "last_error": "",
-                        "requested_from": account.get("requested_from", start.isoformat()),
+                        "requested_from": min(previous_from, start.isoformat())
+                        if previous_from
+                        else start.isoformat(),
                         "requested_to": end.isoformat(),
                     }
+                    if history is not None:
+                        updated["backfill_error"] = ""
                     self.accounts[stable_id] = updated
                     try:
                         await self._save()
@@ -282,104 +307,6 @@ class TransactionArchive:
                         raise
                     continue
                 await self._save()
-            await self._async_backfill(client, now, history_days)
-
-    async def _async_backfill(
-        self, client: EnableBankingClient, now: datetime, history_days: int
-    ) -> None:
-        """Ask for history older than the archive holds, one window per account.
-
-        Runs only for accounts whose regular poll succeeded under the current
-        consent, and counts against the same four-per-24-hours cap. A bank that
-        refuses a window is asked for a shorter one straight away while the cap
-        allows; refused windows are retried after the next reauthorisation,
-        because many banks only release older history right after strong
-        customer authentication.
-        """
-        history_days = max(INITIAL_DAYS, min(int(history_days), MAX_HISTORY_DAYS))
-        for stable_id, uid in client.current_accounts.items():
-            account = self.accounts.get(stable_id)
-            if (
-                not account
-                or account.get("session_uid") != uid
-                or account.get("last_error")
-                or not account.get("requested_from")
-            ):
-                continue
-            await self._async_backfill_account(client, stable_id, uid, now, history_days)
-
-    async def _async_backfill_account(
-        self,
-        client: EnableBankingClient,
-        stable_id: str,
-        uid: str,
-        now: datetime,
-        history_days: int,
-    ) -> None:
-        """Try ever shorter windows in one go, until one works or the cap is hit.
-
-        Trying them in one go matters: banks that only release older history
-        right after strong customer authentication close that window again soon.
-        """
-        end = now.date()
-        while True:
-            account = self.accounts[stable_id]
-            covered_from = date.fromisoformat(account["requested_from"])
-            if account.get("backfill_session") != uid:
-                account["backfill_session"] = uid
-                account["backfill_refused"] = []
-            refused = set(account.get("backfill_refused", []))
-            steps = sorted({history_days, *(d for d in BACKFILL_STEPS if d < history_days)})
-            candidates = [
-                days
-                for days in reversed(steps)
-                if days not in refused and end - timedelta(days=days - 1) < covered_from
-            ]
-            if not candidates:
-                return
-            attempts = [
-                value
-                for value in account.get("attempts", [])
-                if now - datetime.fromisoformat(value) < timedelta(days=1)
-            ]
-            if len(attempts) >= 4:
-                return
-            days = candidates[0]
-            start = end - timedelta(days=days - 1)
-            stop = covered_from - timedelta(days=1)
-            account["attempts"] = [*attempts, now.isoformat()]
-            account["backfill_error"] = "interrupted"
-            await self._save()
-            try:
-                raw = await client.async_get_transactions_complete(uid, start, stop)
-                records = merge_records(account["records"], raw, start, stop)
-            except (EnableBankingAuthenticationError, EnableBankingSessionError):
-                account["backfill_error"] = "reauth_required"
-            except EnableBankingRateLimitError:
-                account["backfill_error"] = "rate_limited"
-            except EnableBankingConnectionError:
-                account["backfill_error"] = "network"
-            except (EnableBankingAPIError, ValueError):
-                account["backfill_refused"] = sorted(refused | {days})
-                account["backfill_error"] = f"refused_{days}_days"
-                await self._save()
-                continue
-            else:
-                updated = {
-                    **account,
-                    "records": records,
-                    "requested_from": start.isoformat(),
-                    "backfill_error": "",
-                }
-                self.accounts[stable_id] = updated
-                try:
-                    await self._save()
-                except Exception:
-                    self.accounts[stable_id] = account
-                    raise
-                return
-            await self._save()
-            return
 
     async def _async_adopt_retained(self, stable_ids: list[str]) -> None:
         """Take over history kept from a removed entry for the same bank account."""
@@ -460,6 +387,27 @@ class TransactionArchive:
                         rows.append({"account_id": key, "record_id": f"pending:{index}", **row})
         rows.sort(key=lambda row: (row["date"], row["account_id"], row["record_id"]))
         return deepcopy({"transactions": rows, "accounts": status, "count": len(rows)})
+
+
+def _history_window(
+    account: dict[str, Any], uid: str, end: date, start: date, history_days: int
+) -> int | None:
+    """The longest history window, in days, still worth asking this consent for.
+
+    ``None`` when the archive already reaches back far enough or every longer
+    window was refused under this consent. Resets the refusals on a new consent.
+    """
+    if account.get("backfill_session") != uid:
+        account["backfill_session"] = uid
+        account["backfill_refused"] = []
+    covered = account.get("requested_from")
+    covered_from = min(date.fromisoformat(covered), start) if covered else start
+    refused = set(account.get("backfill_refused", []))
+    steps = sorted({history_days, *(d for d in BACKFILL_STEPS if d < history_days)}, reverse=True)
+    for days in steps:
+        if days not in refused and end - timedelta(days=days - 1) < covered_from:
+            return days
+    return None
 
 
 def _history_from(account: dict[str, Any]) -> str | None:

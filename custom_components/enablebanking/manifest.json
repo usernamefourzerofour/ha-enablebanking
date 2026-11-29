@@ -15,5 +15,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/usernamefourzerofour/ha-enablebanking/issues",
   "requirements": [],
-  "version": "0.9.0b1"
+  "version": "0.9.0b2"
 }
