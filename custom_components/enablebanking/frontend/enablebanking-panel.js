@@ -209,7 +209,8 @@ class EnableBankingStatementPanel extends HTMLElement {
     else if (preset === "lastYear") [this._from, this._to] = [`${y - 1}-01-01`, `${y - 1}-12-31`];
     else if (preset === "all") {
       const starts = this._chosen
-        .map((a) => a.transactions_oldest || a.transactions_history_from)
+        // Only real transactions count: how far back the bank was asked is not data.
+        .map((a) => a.transactions_oldest)
         .filter(Boolean)
         .sort();
       this._from = starts[0] || monthRange(y, m - 2)[0];

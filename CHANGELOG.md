@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b5] - 2026-11-30
+
+### Fixed
+- **"All" still started ten years back with several accounts selected** when one of them had no stored transaction: it fell back to the requested start. It now uses only real transactions.
+
 ## [0.9.0b4] - 2026-11-30
 
 ### Fixed
