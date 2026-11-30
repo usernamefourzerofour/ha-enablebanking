@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b4] - 2026-11-30
+
+### Fixed
+- **The statement page showed how far back the bank was asked, not how far the history goes.** After a ten-year request it read "History from" ten years ago even when the bank only had a few years. It now shows the oldest stored transaction, from the new sensor attribute `transactions_oldest`, and "All" starts there.
+
 ## [0.9.0b3] - 2026-11-29
 
 ### Added

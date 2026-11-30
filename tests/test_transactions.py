@@ -414,3 +414,13 @@ async def test_archives_from_the_retired_index_build_are_picked_up(hass):
     await still.async_load()
     assert "ref:live" in still.accounts["stable-account"]["records"]
     assert await Store(hass, 1, "enablebanking.retired_archives").async_load() is None
+
+
+async def test_oldest_is_the_oldest_stored_transaction_not_the_request(hass):
+    bank = client([dated("first", "2021-06-01"), transaction()])
+    archive = TransactionArchive(hass, "oldest")
+    await archive.async_sync(bank, NOW, 3650)
+    status = archive.status("stable-account")
+    assert status["transactions_history_from"] == (END - timedelta(days=3649)).isoformat()
+    assert status["transactions_oldest"] == "2021-06-01"
+    assert TransactionArchive(hass, "empty").status("x")["transactions_oldest"] is None

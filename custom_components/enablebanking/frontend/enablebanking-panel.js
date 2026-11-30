@@ -25,7 +25,7 @@ const TEXT = {
     reserved: "Reservations",
     none: "No transactions in this period.",
     csv: "Download CSV",
-    historyFrom: "History from",
+    historyFrom: "Oldest transaction",
     estimated: "The balance after each transaction is calculated from the current balance and the stored transactions.",
     mixed: "The accounts use different currencies, so totals are not added up.",
     transfers: "Transfers between the selected accounts count both as money in and money out.",
@@ -62,7 +62,7 @@ const TEXT = {
     reserved: "Reservationer",
     none: "Ingen posteringer i perioden.",
     csv: "Hent CSV",
-    historyFrom: "Historik fra",
+    historyFrom: "Ældste postering",
     estimated: "Saldoen efter hver postering er beregnet ud fra den aktuelle saldo og de gemte posteringer.",
     mixed: "Kontiene har forskellig valuta, så beløbene lægges ikke sammen.",
     transfers: "Overførsler mellem de valgte konti tæller både som ind og ud.",
@@ -208,7 +208,10 @@ class EnableBankingStatementPanel extends HTMLElement {
     else if (preset === "year") [this._from, this._to] = [`${y}-01-01`, iso(now)];
     else if (preset === "lastYear") [this._from, this._to] = [`${y - 1}-01-01`, `${y - 1}-12-31`];
     else if (preset === "all") {
-      const starts = this._chosen.map((a) => a.transactions_history_from).filter(Boolean).sort();
+      const starts = this._chosen
+        .map((a) => a.transactions_oldest || a.transactions_history_from)
+        .filter(Boolean)
+        .sort();
       this._from = starts[0] || monthRange(y, m - 2)[0];
       this._to = iso(now);
     }
@@ -431,7 +434,7 @@ class EnableBankingStatementPanel extends HTMLElement {
           single
             ? `<div class="meta">
                 ${single.iban ? `<span>${escapeHtml(single.iban)}</span>` : ""}
-                ${single.transactions_history_from ? `<span>${escapeHtml(t.historyFrom)} ${escapeHtml(this._day(single.transactions_history_from, false))}</span>` : ""}
+                ${single.transactions_oldest ? `<span>${escapeHtml(t.historyFrom)} ${escapeHtml(this._day(single.transactions_oldest, false))}</span>` : ""}
               </div>`
             : ""
         }

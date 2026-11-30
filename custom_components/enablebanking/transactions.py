@@ -353,6 +353,7 @@ class TransactionArchive:
             "transactions_last_sync": account.get("last_success"),
             "transactions_last_error": account.get("last_error", "not_synced"),
             "transactions_history_from": _history_from(account),
+            "transactions_oldest": _oldest(account),
             "transactions_backfill_error": account.get("backfill_error", ""),
         }
 
@@ -408,6 +409,16 @@ def _history_window(
         if days not in refused and end - timedelta(days=days - 1) < covered_from:
             return days
     return None
+
+
+def _oldest(account: dict[str, Any]) -> str | None:
+    """The date of the oldest booked transaction the archive actually holds.
+
+    Differs from ``transactions_history_from``, which is how far back the bank
+    was asked: a bank answers a ten-year request with whatever it has.
+    """
+    dates = [row["date"] for row in account.get("records", {}).values() if row.get("date")]
+    return min(dates) if dates else None
 
 
 def _history_from(account: dict[str, Any]) -> str | None:

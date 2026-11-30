@@ -145,9 +145,11 @@ examples do not schedule anything until you add them to your own HA instance.
   the regular window. Refused windows are tried again after the next
   reauthorisation, and a new consent is polled at once even when the day's four
   polls are used: many banks release more than 90 days only right after you log in
-  with the bank. The sensor attributes `transactions_history_from` and
-  `transactions_backfill_error` show how far back the archive reaches and why it
-  could not go further.
+  with the bank. The sensor attribute `transactions_oldest` is the date of the
+  oldest transaction actually stored. `transactions_history_from` is how far back
+  the bank was asked, which can be much earlier: a bank answers a ten-year request
+  with the history it has. `transactions_backfill_error` says why a longer window
+  could not be fetched.
 - Further requests start 14 days before the last successful sync and end today
   (API dates use UTC). This overlaps recent history and catches up after downtime;
   it does not detect corrections older than that overlap.
