@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.9.0b6] - 2026-12-07
+
+### Fixed
+- **False "Authentication expired" after a refused transaction fetch.** A bank refusing transactions for one account, a long history window, or a used-up daily allowance with 401/403/404 was taken as an expired consent and asked for MitID again, although the balances had just been fetched with that consent. It is now recorded on that account (`access_denied`, or `history_refused` with a shorter window next time) and the other accounts continue. Only the balance poll starts a reauthorisation.
+
 ## [0.9.0b5] - 2026-11-30
 
 ### Fixed

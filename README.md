@@ -1,4 +1,4 @@
-> **Bank Statements (0.9.0b5):** Adds opt-in local transaction history (up to
+> **Bank Statements (0.9.0b6):** Adds opt-in local transaction history (up to
 > 10 years where the bank allows), current reservations, a netbank-style
 > **Statement** page in the sidebar, and the admin-only `get_archived_transactions`
 > and `export_transactions` actions, on top of upstream Enable Banking 0.7.1. See

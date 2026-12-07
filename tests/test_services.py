@@ -185,5 +185,6 @@ async def test_coordinator_opt_out_and_transaction_auth_failure(hass, bank_entry
         sync.side_effect = EnableBankingAuthenticationError("expired")
         with patch.object(type(bank_entry), "async_start_reauth") as reauth:
             data = await coordinator._async_update_data()
-            reauth.assert_called_once_with(hass)
+            # Balances just worked with this consent: no reauthorisation.
+            reauth.assert_not_called()
         assert data.accounts == {}

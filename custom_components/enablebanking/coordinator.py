@@ -356,7 +356,10 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
                     int(self.config_entry.options.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS)),
                 )
             except (EnableBankingAuthenticationError, EnableBankingSessionError):
-                self.config_entry.async_start_reauth(self.hass)
+                # Not expected any more (the archive records these per account),
+                # and the balances were just fetched with this consent, so this
+                # is no reason to ask the user to log in again.
+                _LOGGER.warning("Transaction fetch was refused; keeping the archive as it is")
             except (OSError, ValueError):
                 _LOGGER.error("Could not save or load the transaction archive")
 

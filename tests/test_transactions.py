@@ -165,17 +165,37 @@ async def test_bad_record_rolls_back_whole_account_and_other_account_continues(h
     assert archive.query(START, END, "other-account")["count"] == 1
 
 
-async def test_reauth_error_and_removal(hass):
+async def test_refused_account_is_recorded_and_others_continue(hass):
     bank = client([])
-    bank.async_get_transactions_complete.side_effect = EnableBankingAuthenticationError("expired")
-    archive = TransactionArchive(hass, "reauth-entry")
-    with pytest.raises(EnableBankingAuthenticationError):
-        await archive.async_sync(bank, NOW)
-    assert archive.status("stable-account")["transactions_last_error"] == "reauth_required"
+    bank.current_accounts = {"stable-account": "uid-1", "other-account": "uid-2"}
+    bank.async_get_transactions_complete.side_effect = [
+        EnableBankingAuthenticationError("403"),
+        [transaction()],
+    ]
+    archive = TransactionArchive(hass, "refused-account")
+    await archive.async_sync(bank, NOW)  # no exception: no reauthorisation from here
+    assert archive.status("stable-account")["transactions_last_error"] == "access_denied"
+    assert archive.query(START, END, "other-account")["count"] == 1
     await archive.async_remove()
-    restored = TransactionArchive(hass, "reauth-entry")
+    restored = TransactionArchive(hass, "refused-account")
     await restored.async_load()
     assert restored.accounts == {}
+
+
+async def test_history_window_answered_with_access_denied_steps_down(hass):
+    bank = client([])
+    bank.async_get_transactions_complete.side_effect = [
+        EnableBankingAuthenticationError("403 for old dates"),
+        [transaction()],
+    ]
+    archive = TransactionArchive(hass, "denied-history")
+    await archive.async_sync(bank, NOW, 3650)
+    status = archive.status("stable-account")
+    assert status["transactions_last_error"] == "history_refused"
+    assert status["transactions_backfill_error"] == "refused_3650_days"
+    await archive.async_sync(bank, NOW + timedelta(hours=4), 3650)
+    assert bank.async_get_transactions_complete.await_args.args[1] == END - timedelta(days=1824)
+    assert archive.status("stable-account")["transactions_last_error"] == ""
 
 
 def test_csv_roundtrip_formula_protection_private_file_and_no_overwrite(tmp_path):

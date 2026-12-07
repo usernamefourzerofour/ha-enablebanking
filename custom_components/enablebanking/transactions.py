@@ -268,9 +268,18 @@ class TransactionArchive:
                             seen_pending[reference] = row
                         pending.append(row)
                 except (EnableBankingAuthenticationError, EnableBankingSessionError):
-                    account["last_error"] = "reauth_required"
-                    await self._save()
-                    raise
+                    # The archive only syncs right after the balances were fetched
+                    # with the same consent, so a refusal here is about this
+                    # account or this window, not an expired consent. Some banks
+                    # also answer a used-up daily allowance this way. Never start
+                    # a reauthorisation from here; the balance poll does that.
+                    if history is not None:
+                        refused = set(account.get("backfill_refused", []))
+                        account["backfill_refused"] = sorted(refused | {history})
+                        account["backfill_error"] = f"refused_{history}_days"
+                        account["last_error"] = "history_refused"
+                    else:
+                        account["last_error"] = "access_denied"
                 except EnableBankingRateLimitError:
                     account["last_error"] = "rate_limited"
                 except EnableBankingConnectionError:
