@@ -352,14 +352,18 @@ async def _call(hass, name, args, user_id=None):
     # Call the tool directly: APIInstance.async_call_tool also writes a conversation
     # trace, and the conversation component is not installed in the test environment.
     tool = next(t for t in instance.tools if t.name == name)
+    assert tool.integration == "enablebanking"
     tool_input = llm.ToolInput(tool_name=name, tool_args=tool.parameters(args))
-    return await tool.async_call(hass, tool_input, instance.llm_context)
+    result = await tool.async_call(hass, tool_input, instance.llm_context)
+    assert isinstance(result, llm.ToolResult)
+    assert result.error is False
+    return result
 
 
 async def test_llm_tools_list_read_and_note(hass, bank_entry, hass_admin_user):
     with patch("homeassistant.util.dt.now", return_value=NOW):
         accounts = await _call(hass, "bank_statements_list_accounts", {}, hass_admin_user.id)
-        (account,) = accounts["accounts"]
+        (account,) = accounts.data["accounts"]
         assert account["account_id"] == "stable-account"
         assert account["oldest_transaction"] == "2026-11-03"
 
@@ -369,12 +373,12 @@ async def test_llm_tools_list_read_and_note(hass, bank_entry, hass_admin_user):
             {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "netto"},
             hass_admin_user.id,
         )
-        (row,) = result["transactions"]
+        (row,) = result.data["transactions"]
         assert row["record_id"] == "ref:r1"
         assert row["account_id"] == "stable-account"
         assert row["amount"] == "-42.50"
         assert row["note"] == ""
-        assert result["total_out"] == "-42.50"
+        assert result.data["total_out"] == "-42.50"
 
         saved = await _call(
             hass,
@@ -382,21 +386,21 @@ async def test_llm_tools_list_read_and_note(hass, bank_entry, hass_admin_user):
             {"account_id": "stable-account", "record_id": "ref:r1", "note": "Julefrokost"},
             hass_admin_user.id,
         )
-        assert saved["saved"] is True
+        assert saved.data["saved"] is True
         found = await _call(
             hass,
             "bank_statements_get_transactions",
             {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "julefrokost"},
             hass_admin_user.id,
         )
-        assert found["transactions"][0]["note"] == "Julefrokost"
+        assert found.data["transactions"][0]["note"] == "Julefrokost"
 
         none = await _call(
             hass,
             "bank_statements_get_transactions",
             {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "bilka"},
         )
-        assert none["count"] == 0
+        assert none.data["count"] == 0
 
 
 async def test_llm_tools_refuse_non_admins_and_unknown_records(
