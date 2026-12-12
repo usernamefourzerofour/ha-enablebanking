@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.11.0b2] - 2026-12-12
+
+### Fixed
+- **LLM tools return `llm.ToolResult`.** Home Assistant 2026.12 logs a deprecation when a tool returns a plain JSON object, and that stops working in 2027.11. `bank_statements_list_accounts`, `bank_statements_get_transactions` and `bank_statements_set_note` now return a `ToolResult`. The JSON in `data` is the same object the model received before, and failures are still `HomeAssistantError`. The minimum Home Assistant version stays 2026.4.0: `ToolResult` arrived in 2026.10, with `ToolAnnotations` and the tool `integration` attribute these tools already use.
+
 ## [0.11.0b1] - 2026-12-12
 
 ### Added

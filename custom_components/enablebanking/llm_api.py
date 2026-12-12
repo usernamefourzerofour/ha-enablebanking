@@ -105,9 +105,9 @@ class ListAccountsTool(llm.Tool):
 
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
         await _require_admin(hass, llm_context)
-        return cast(JsonObjectType, {"accounts": _accounts(hass)})
+        return llm.ToolResult(data=cast(JsonObjectType, {"accounts": _accounts(hass)}))
 
 
 def _matches(row: dict[str, Any], query: str) -> bool:
@@ -150,7 +150,7 @@ class GetTransactionsTool(llm.Tool):
 
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
         await _require_admin(hass, llm_context)
         args = tool_input.tool_args
         try:
@@ -207,20 +207,22 @@ class GetTransactionsTool(llm.Tool):
                     shaped["balance_after"] = row["balance"]
             return shaped
 
-        return {
-            "date_from": start.isoformat(),
-            "date_to": end.isoformat(),
-            "count": len(rows),
-            "returned": min(len(rows), limit),
-            "truncated": len(rows) > limit,
-            "total_in": format(total_in, "f"),
-            "total_out": format(total_out, "f"),
-            "net": format(total_in + total_out, "f"),
-            "currency": combined["currency"],
-            "mixed_currency": combined["mixed_currency"],
-            "transactions": [shape(r, True) for r in rows[:limit]],
-            "reservations": [shape(r, False) for r in pending],
-        }
+        return llm.ToolResult(
+            data={
+                "date_from": start.isoformat(),
+                "date_to": end.isoformat(),
+                "count": len(rows),
+                "returned": min(len(rows), limit),
+                "truncated": len(rows) > limit,
+                "total_in": format(total_in, "f"),
+                "total_out": format(total_out, "f"),
+                "net": format(total_in + total_out, "f"),
+                "currency": combined["currency"],
+                "mixed_currency": combined["mixed_currency"],
+                "transactions": [shape(r, True) for r in rows[:limit]],
+                "reservations": [shape(r, False) for r in pending],
+            }
+        )
 
 
 def _dec(value: Any) -> Decimal:
@@ -254,7 +256,7 @@ class SetNoteTool(llm.Tool):
 
     async def async_call(
         self, hass: HomeAssistant, tool_input: llm.ToolInput, llm_context: llm.LLMContext
-    ) -> JsonObjectType:
+    ) -> llm.ToolResult:
         await _require_admin(hass, llm_context)
         args = tool_input.tool_args
         account_id, record_id = args["account_id"], args["record_id"]
@@ -271,7 +273,14 @@ class SetNoteTool(llm.Tool):
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
         text = args["note"].strip()
-        return {"account_id": account_id, "record_id": record_id, "note": text, "saved": True}
+        return llm.ToolResult(
+            data={
+                "account_id": account_id,
+                "record_id": record_id,
+                "note": text,
+                "saved": True,
+            }
+        )
 
 
 class BankStatementsAPI(llm.API):
