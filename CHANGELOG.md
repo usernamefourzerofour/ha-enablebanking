@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.11.0b1] - 2026-12-12
+
+### Added
+- **"Bank Statements" LLM API for MCP and Assist** with the tools `bank_statements_list_accounts`, `bank_statements_get_transactions` (with notes, search and totals) and `bank_statements_set_note`. Select it in the Model Context Protocol Server integration's options. Admin only; reads the local archive, no bank calls.
+
 ## [0.10.0b1] - 2026-12-12
 
 ### Added

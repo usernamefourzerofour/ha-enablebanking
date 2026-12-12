@@ -329,3 +329,90 @@ def test_statement_rows_carry_record_id_and_note():
     )
     assert s["transactions"][0]["record_id"] == "ref:a"
     assert s["transactions"][0]["note"] == "Kaffe"
+
+
+async def _call(hass, name, args, user_id=None):
+    from homeassistant.core import Context
+    from homeassistant.helpers import llm
+
+    from custom_components.enablebanking.llm_api import API_ID, async_setup_llm_api
+
+    async_setup_llm_api(hass)
+    instance = await llm.async_get_api(
+        hass,
+        API_ID,
+        llm.LLMContext(
+            platform="mcp_server",
+            context=Context(user_id=user_id),
+            language="da",
+            assistant="conversation",
+            device_id=None,
+        ),
+    )
+    # Call the tool directly: APIInstance.async_call_tool also writes a conversation
+    # trace, and the conversation component is not installed in the test environment.
+    tool = next(t for t in instance.tools if t.name == name)
+    tool_input = llm.ToolInput(tool_name=name, tool_args=tool.parameters(args))
+    return await tool.async_call(hass, tool_input, instance.llm_context)
+
+
+async def test_llm_tools_list_read_and_note(hass, bank_entry, hass_admin_user):
+    with patch("homeassistant.util.dt.now", return_value=NOW):
+        accounts = await _call(hass, "bank_statements_list_accounts", {}, hass_admin_user.id)
+        (account,) = accounts["accounts"]
+        assert account["account_id"] == "stable-account"
+        assert account["oldest_transaction"] == "2026-11-03"
+
+        result = await _call(
+            hass,
+            "bank_statements_get_transactions",
+            {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "netto"},
+            hass_admin_user.id,
+        )
+        (row,) = result["transactions"]
+        assert row["record_id"] == "ref:r1"
+        assert row["account_id"] == "stable-account"
+        assert row["amount"] == "-42.50"
+        assert row["note"] == ""
+        assert result["total_out"] == "-42.50"
+
+        saved = await _call(
+            hass,
+            "bank_statements_set_note",
+            {"account_id": "stable-account", "record_id": "ref:r1", "note": "Julefrokost"},
+            hass_admin_user.id,
+        )
+        assert saved["saved"] is True
+        found = await _call(
+            hass,
+            "bank_statements_get_transactions",
+            {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "julefrokost"},
+            hass_admin_user.id,
+        )
+        assert found["transactions"][0]["note"] == "Julefrokost"
+
+        none = await _call(
+            hass,
+            "bank_statements_get_transactions",
+            {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "bilka"},
+        )
+        assert none["count"] == 0
+
+
+async def test_llm_tools_refuse_non_admins_and_unknown_records(
+    hass, bank_entry, hass_read_only_user
+):
+    from homeassistant.exceptions import HomeAssistantError
+
+    with pytest.raises(HomeAssistantError, match="administrator"):
+        await _call(hass, "bank_statements_list_accounts", {}, hass_read_only_user.id)
+    with pytest.raises(HomeAssistantError, match="No such transaction"):
+        await _call(
+            hass,
+            "bank_statements_set_note",
+            {"account_id": "stable-account", "record_id": "ref:nope", "note": "x"},
+        )
+    with pytest.raises(HomeAssistantError, match="YYYY-MM-DD"):
+        await _call(
+            hass, "bank_statements_get_transactions", {"date_from": "nov", "date_to": "dec"}
+        )

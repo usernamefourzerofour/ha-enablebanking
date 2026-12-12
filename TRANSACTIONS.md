@@ -54,6 +54,22 @@ column is calculated backwards from the account's current balance (reservations
 added back for "available" balance types), so it is only as complete as the
 archive.
 
+## Use with Claude or another assistant (MCP)
+
+The integration registers an LLM API called **Bank Statements** with three tools:
+
+| Tool | What it does |
+|---|---|
+| `bank_statements_list_accounts` | Accounts with stored transactions: account id, bank, name, IBAN, balance, oldest transaction |
+| `bank_statements_get_transactions` | Booked transactions for a period, newest first, with notes; optional account filter, search text and limit; totals and current reservations |
+| `bank_statements_set_note` | Add, change or (with an empty text) delete the note on one transaction |
+
+To use them from an MCP client such as Claude, open **Settings → Devices &
+services → Model Context Protocol Server → Configure** and tick **Bank
+Statements** (or expose all LLM APIs). The tools read the local archive only, so
+they never call the bank, and like the statement page they refuse users who are
+not administrators.
+
 ## Read records in an automation or Developer tools → Actions
 
 Select your bank using the config-entry selector. The optional `account_id` is
