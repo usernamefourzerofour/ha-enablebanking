@@ -15,6 +15,7 @@ from homeassistant.loader import async_get_integration
 from .api import EnableBankingClient
 from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
+from .notes import async_get_notes
 from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
 from .statement import async_remove_panel, async_setup_panel
 from .transaction_services import SERVICES, async_register_transaction_services
@@ -137,4 +138,8 @@ async def async_remove_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
     if entry.options.get(CONF_KEEP_ON_REMOVE, True):
         await archive.async_retain()
     else:
+        # The user chose to delete the history with the bank: their notes on it go too.
+        await archive.async_load()
+        notes = await async_get_notes(hass)
+        await notes.async_remove_accounts(set(archive.accounts))
         await archive.async_remove()

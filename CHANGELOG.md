@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.10.0b1] - 2026-12-12
+
+### Added
+- **Notes on transactions.** Tap a booked transaction on the statement page to add, change or delete a note. Notes are searchable, included in the CSV download, kept in their own store (`.storage/enablebanking.notes`) and survive syncs and a removed and re-added bank. Admin-only websocket command `enablebanking/statement/note`.
+
 ## [0.9.0b6] - 2026-12-07
 
 ### Fixed

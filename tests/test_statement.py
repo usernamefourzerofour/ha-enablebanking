@@ -1,6 +1,6 @@
 """Statement panel: running balance, websocket commands and panel registration."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,6 +16,7 @@ from custom_components.enablebanking.statement import (
     build_statement,
     combine_statements,
     ws_accounts,
+    ws_note,
     ws_statement,
 )
 from custom_components.enablebanking.transactions import CONF_TRANSACTIONS
@@ -116,6 +117,7 @@ async def bank_entry(hass):
     entry.runtime_data = coordinator
     websocket_api.async_register_command(hass, ws_accounts)
     websocket_api.async_register_command(hass, ws_statement)
+    websocket_api.async_register_command(hass, ws_note)
     return entry
 
 
@@ -257,3 +259,73 @@ async def test_panel_registered_once_and_removed(hass):
     with patch("custom_components.enablebanking.statement.frontend.async_remove_panel") as remove:
         async_remove_panel(hass)
     remove.assert_called_once()
+
+
+async def _statement(client, entry, msg_id):
+    await client.send_json(
+        {
+            "id": msg_id,
+            "type": "enablebanking/statement/transactions",
+            "accounts": [{"entry_id": entry.entry_id, "account_id": "stable-account"}],
+            "date_from": "2026-11-01",
+            "date_to": "2026-11-30",
+        }
+    )
+    return (await client.receive_json())["result"]
+
+
+async def test_notes_saved_shown_changed_and_cleared(hass, hass_ws_client, bank_entry):
+    client = await hass_ws_client(hass)
+    with patch("homeassistant.util.dt.now", return_value=NOW):
+        row = (await _statement(client, bank_entry, 1))["transactions"][0]
+        assert row["record_id"] == "ref:r1"
+        assert row["note"] == ""
+
+        note = {
+            "type": "enablebanking/statement/note",
+            "account_id": "stable-account",
+            "record_id": "ref:r1",
+        }
+        await client.send_json({**note, "id": 2, "note": "  Gave til mor 🎁 "})
+        result = await client.receive_json()
+        assert result["success"] and result["result"]["note"] == "Gave til mor 🎁"
+        assert (await _statement(client, bank_entry, 3))["transactions"][0]["note"] == (
+            "Gave til mor 🎁"
+        )
+
+        # A sync of the same record keeps the note: notes live in their own store.
+        coordinator = bank_entry.runtime_data
+        await coordinator.transactions.async_sync(coordinator.client, NOW + timedelta(hours=5))
+        assert (await _statement(client, bank_entry, 4))["transactions"][0]["note"]
+
+        await client.send_json({**note, "id": 5, "note": ""})
+        assert (await client.receive_json())["success"]
+        assert (await _statement(client, bank_entry, 6))["transactions"][0]["note"] == ""
+
+        await client.send_json({**note, "id": 7, "record_id": "ref:nope", "note": "x"})
+        assert (await client.receive_json())["error"]["code"] == "not_found"
+        await client.send_json({**note, "id": 8, "note": "x" * 501})
+        assert (await client.receive_json())["error"]["code"] == "invalid_format"
+
+
+async def test_notes_survive_reload_and_go_with_deleted_history(hass):
+    from custom_components.enablebanking.notes import TransactionNotes
+
+    notes = TransactionNotes(hass)
+    await notes.async_set("acc", "ref:1", "Husleje december")
+    reloaded = TransactionNotes(hass)
+    await reloaded.async_load()
+    assert reloaded.for_account("acc") == {"ref:1": "Husleje december"}
+    await reloaded.async_remove_accounts({"acc"})
+    again = TransactionNotes(hass)
+    await again.async_load()
+    assert again.for_account("acc") == {}
+
+
+def test_statement_rows_carry_record_id_and_note():
+    booked = [row("2026-11-05", "-10.00", "ref:a")]
+    s = build_statement(
+        booked, [], date(2026, 11, 1), date(2026, 11, 30), 90.0, "CLBD", {"ref:a": "Kaffe"}
+    )
+    assert s["transactions"][0]["record_id"] == "ref:a"
+    assert s["transactions"][0]["note"] == "Kaffe"

@@ -15,7 +15,11 @@ from typing import Any
 from homeassistant.components import frontend, panel_custom, websocket_api
 from homeassistant.components.http.server import StaticPathConfig
 from homeassistant.components.websocket_api.connection import ActiveConnection
-from homeassistant.components.websocket_api.decorators import require_admin, websocket_command
+from homeassistant.components.websocket_api.decorators import (
+    async_response,
+    require_admin,
+    websocket_command,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -23,6 +27,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .entity import account_unique_id
+from .notes import async_get_notes
 from .transactions import CONF_TRANSACTIONS
 
 # Same import dance as config_flow.py: probatio from HA 2026.9, voluptuous before.
@@ -48,6 +53,7 @@ async def async_setup_panel(hass: HomeAssistant, version: str) -> None:
     if not hass.data.get(_DATA_WS):
         websocket_api.async_register_command(hass, ws_accounts)
         websocket_api.async_register_command(hass, ws_statement)
+        websocket_api.async_register_command(hass, ws_note)
         hass.data[_DATA_WS] = True
     if not hass.data.get(_DATA_STATIC):
         await hass.http.async_register_static_paths(
@@ -142,6 +148,7 @@ def build_statement(
     end: date,
     balance: float | None,
     balance_type: str | None,
+    notes: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Shape archive rows into a statement with a running booked balance.
 
@@ -182,6 +189,8 @@ def build_statement(
             total_out += amount
         rows.append(
             {
+                "record_id": row.get("record_id", ""),
+                "note": (notes or {}).get(row.get("record_id", ""), ""),
                 "date": row["date"],
                 "amount": format(amount, "f"),
                 "currency": row.get("currency", ""),
@@ -217,7 +226,12 @@ def build_statement(
 
 
 def _account_statement(
-    hass: HomeAssistant, entry_id: str, stable_id: str, start: date, end: date
+    hass: HomeAssistant,
+    entry_id: str,
+    stable_id: str,
+    start: date,
+    end: date,
+    notes: dict[str, str],
 ) -> dict[str, Any] | None:
     """One account's statement, or None when it has no archive."""
     entry = hass.config_entries.async_get_entry(entry_id)
@@ -241,6 +255,7 @@ def _account_statement(
         end,
         account.balance if account else None,
         account.balance_type if account else None,
+        notes,
     )
     fallback = (account.iban or account.name) if account else stable_id[:12]
     statement["name"] = _account_name(hass, entry_id, stable_id, fallback)
@@ -312,8 +327,10 @@ _ACCOUNT_REF = vol.Schema({vol.Required("entry_id"): str, vol.Required("account_
         vol.Required("date_to"): str,
     }
 )
-@callback
-def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
+@async_response
+async def ws_statement(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
     """Return a statement for one or more accounts over a period, from the archive."""
     try:
         start = date.fromisoformat(msg["date_from"])
@@ -327,9 +344,17 @@ def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[st
     if not msg["accounts"]:
         connection.send_error(msg["id"], "invalid_format", "Select at least one account")
         return
+    notes = await async_get_notes(hass)
     parts: list[tuple[str, dict[str, Any]]] = []
     for ref in msg["accounts"]:
-        part = _account_statement(hass, ref["entry_id"], ref["account_id"], start, end)
+        part = _account_statement(
+            hass,
+            ref["entry_id"],
+            ref["account_id"],
+            start,
+            end,
+            notes.for_account(ref["account_id"]),
+        )
         if part is None:
             connection.send_error(
                 msg["id"], "not_found", "No transaction archive for a selected account"
@@ -337,3 +362,36 @@ def ws_statement(hass: HomeAssistant, connection: ActiveConnection, msg: dict[st
             return
         parts.append((f"{ref['entry_id']}|{ref['account_id']}", part))
     connection.send_result(msg["id"], combine_statements(parts))
+
+
+@require_admin
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/statement/note",
+        vol.Required("account_id"): str,
+        vol.Required("record_id"): str,
+        vol.Required("note"): str,
+    }
+)
+@async_response
+async def ws_note(hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]) -> None:
+    """Save, change or (with an empty text) delete the note on one transaction."""
+    stable_id = msg["account_id"]
+    record_id = msg["record_id"]
+    known = any(
+        record_id in entry.runtime_data.transactions.accounts.get(stable_id, {}).get("records", {})
+        for entry in _loaded_entries(hass)
+    )
+    if not known:
+        connection.send_error(msg["id"], "not_found", "No such transaction in the archive")
+        return
+    notes = await async_get_notes(hass)
+    try:
+        await notes.async_set(stable_id, record_id, msg["note"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    except OSError:
+        connection.send_error(msg["id"], "home_assistant_error", "The note could not be saved")
+        return
+    connection.send_result(msg["id"], {"note": msg["note"].strip()})

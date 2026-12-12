@@ -31,6 +31,13 @@ const TEXT = {
     transfers: "Transfers between the selected accounts count both as money in and money out.",
     error: "Could not load",
     noDate: "no date",
+    note: "Note",
+    notePlaceholder: "Write a note for this transaction",
+    save: "Save",
+    cancel: "Cancel",
+    remove: "Delete note",
+    addNote: "Tap a transaction to add a note.",
+    noteError: "Could not save the note",
     presets: {
       month: "Month",
       last3: "3 months",
@@ -68,6 +75,13 @@ const TEXT = {
     transfers: "Overførsler mellem de valgte konti tæller både som ind og ud.",
     error: "Kunne ikke hente",
     noDate: "uden dato",
+    note: "Note",
+    notePlaceholder: "Skriv en note til posteringen",
+    save: "Gem",
+    cancel: "Annullér",
+    remove: "Slet note",
+    addNote: "Tryk på en postering for at tilføje en note.",
+    noteError: "Kunne ikke gemme noten",
     presets: {
       month: "Måned",
       last3: "3 mdr.",
@@ -121,6 +135,9 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._started = false;
     this._pickerOpen = false;
     this._request = 0;
+    this._editing = null;
+    this._draft = "";
+    this._saving = false;
   }
 
   set hass(hass) {
@@ -254,6 +271,7 @@ class EnableBankingStatementPanel extends HTMLElement {
   async _loadStatement() {
     const chosen = this._chosen;
     this._statement = null;
+    this._editing = null;
     if (!chosen.length) {
       this._render();
       return;
@@ -288,7 +306,7 @@ class EnableBankingStatementPanel extends HTMLElement {
   _matches(row) {
     const q = this._search.trim().toLowerCase();
     if (!q) return true;
-    const text = `${row.counterparty} ${row.description} ${row.account_name || ""} ${row.amount} ${this._money(row.amount)}`.toLowerCase();
+    const text = `${row.counterparty} ${row.description} ${row.note || ""} ${row.account_name || ""} ${row.amount} ${this._money(row.amount)}`.toLowerCase();
     return text.includes(q) || text.includes(q.replace(",", "."));
   }
 
@@ -300,7 +318,7 @@ class EnableBankingStatementPanel extends HTMLElement {
       if (/^[=+\-@\t\r]/.test(text) && !/^-?\d/.test(text)) text = `'${text}`;
       return `"${text.replace(/"/g, '""')}"`;
     };
-    const lines = [["date", "account", "counterparty", "description", "amount", "currency", "balance"]];
+    const lines = [["date", "account", "counterparty", "description", "amount", "currency", "balance", "note"]];
     for (const row of [...s.transactions].reverse()) {
       lines.push([
         row.date,
@@ -310,6 +328,7 @@ class EnableBankingStatementPanel extends HTMLElement {
         row.amount,
         row.currency,
         row.balance ?? "",
+        row.note || "",
       ]);
     }
     const csv = "﻿" + lines.map((l) => l.map(quote).join(";")).join("\r\n");
@@ -347,6 +366,12 @@ class EnableBankingStatementPanel extends HTMLElement {
       this.shadowRoot.addEventListener("input", (ev) => this._onInput(ev));
     }
     this.shadowRoot.querySelector(".content").innerHTML = this._contentHtml();
+    const draft = this.shadowRoot.querySelector("#note-draft");
+    if (draft && this._focusNote) {
+      draft.focus();
+      draft.setSelectionRange(draft.value.length, draft.value.length);
+      this._focusNote = false;
+    }
     const search = this.shadowRoot.querySelector("#search");
     if (search && this._focusSearch) {
       search.focus();
@@ -521,7 +546,7 @@ class EnableBankingStatementPanel extends HTMLElement {
       </div>`;
     }
 
-    const notes = [multi ? t.transfers : t.estimated];
+    const notes = [t.addNote, multi ? t.transfers : t.estimated];
     if (s.mixed_currency) notes.push(t.mixed);
     return `${period}${summary}${pendingHtml}${listHtml}
       <div class="footer">
@@ -530,7 +555,12 @@ class EnableBankingStatementPanel extends HTMLElement {
       </div>`;
   }
 
+  _rowKey(row) {
+    return row.record_id ? `${row.account_key}|${row.record_id}` : null;
+  }
+
   _rowHtml(row, pending, multi) {
+    const t = this._t;
     const title = row.counterparty || row.description || "—";
     const subs = [];
     if (row.counterparty && row.description) subs.push(row.description);
@@ -538,16 +568,72 @@ class EnableBankingStatementPanel extends HTMLElement {
     if (pending && row.date) subs.push(this._day(row.date, false));
     const amount = Number(row.amount);
     const showBalance = !pending && row.balance !== null && row.balance !== undefined;
-    return `<div class="row${pending ? " pending" : ""}">
-      <div class="desc">
-        <div class="main">${escapeHtml(title)}</div>
-        ${subs.map((s) => `<div class="sub">${escapeHtml(s)}</div>`).join("")}
+    const key = pending ? null : this._rowKey(row);
+    const editing = key && key === this._editing;
+    const note =
+      !editing && row.note ? `<div class="note">📝 ${escapeHtml(row.note)}</div>` : "";
+    const editor = editing
+      ? `<div class="editor">
+          <textarea id="note-draft" maxlength="500" rows="3" placeholder="${escapeHtml(t.notePlaceholder)}">${escapeHtml(this._draft)}</textarea>
+          <div class="editor-buttons">
+            ${row.note ? `<button class="text danger" data-action="note-delete"${this._saving ? " disabled" : ""}>${escapeHtml(t.remove)}</button>` : "<span></span>"}
+            <span>
+              <button class="text" data-action="note-cancel">${escapeHtml(t.cancel)}</button>
+              <button class="filled" data-action="note-save"${this._saving ? " disabled" : ""}>${escapeHtml(t.save)}</button>
+            </span>
+          </div>
+        </div>`
+      : "";
+    return `<div class="row${pending ? " pending" : ""}${key ? " editable" : ""}${editing ? " editing" : ""}"${key && !editing ? ` data-edit="${escapeHtml(key)}"` : ""}>
+      <div class="line">
+        <div class="desc">
+          <div class="main">${escapeHtml(title)}</div>
+          ${subs.map((s) => `<div class="sub">${escapeHtml(s)}</div>`).join("")}
+          ${note}
+        </div>
+        <div class="nums">
+          <div class="${amount < 0 ? "" : "pos"}">${escapeHtml(this._money(row.amount, row.currency))}</div>
+          ${showBalance ? `<div class="sub">${escapeHtml(this._money(row.balance, row.currency))}</div>` : ""}
+        </div>
       </div>
-      <div class="nums">
-        <div class="${amount < 0 ? "" : "pos"}">${escapeHtml(this._money(row.amount, row.currency))}</div>
-        ${showBalance ? `<div class="sub">${escapeHtml(this._money(row.balance, row.currency))}</div>` : ""}
-      </div>
+      ${editor}
     </div>`;
+  }
+
+  _findRow(key) {
+    return (this._statement?.transactions || []).find((r) => this._rowKey(r) === key);
+  }
+
+  _startEdit(key) {
+    const row = this._findRow(key);
+    if (!row) return;
+    this._editing = key;
+    this._draft = row.note || "";
+    this._focusNote = true;
+    this._render();
+  }
+
+  async _saveNote(text) {
+    const row = this._findRow(this._editing);
+    if (!row || this._saving) return;
+    const [, accountId] = row.account_key.split("|");
+    this._saving = true;
+    this._render();
+    try {
+      const result = await this._hass.callWS({
+        type: "enablebanking/statement/note",
+        account_id: accountId,
+        record_id: row.record_id,
+        note: text,
+      });
+      row.note = result.note;
+      this._editing = null;
+      this._error = "";
+    } catch (err) {
+      this._error = `${this._t.noteError}: ${err.message || err}`;
+    }
+    this._saving = false;
+    this._render();
   }
 
   _onClick(ev) {
@@ -565,8 +651,19 @@ class EnableBankingStatementPanel extends HTMLElement {
       return;
     }
     const button = ev.target.closest("button[data-action]");
-    if (!button) return;
+    if (!button) {
+      const editable = ev.target.closest("[data-edit]");
+      if (editable && !ev.target.closest(".editor")) this._startEdit(editable.dataset.edit);
+      return;
+    }
     const action = button.dataset.action;
+    if (action === "note-save") return this._saveNote(this._draft);
+    if (action === "note-delete") return this._saveNote("");
+    if (action === "note-cancel") {
+      this._editing = null;
+      this._render();
+      return;
+    }
     if (action === "prev") this._shiftMonth(-1);
     else if (action === "next") this._shiftMonth(1);
     else if (action === "csv") this._downloadCsv();
@@ -600,6 +697,10 @@ class EnableBankingStatementPanel extends HTMLElement {
   }
 
   _onInput(ev) {
+    if (ev.target.id === "note-draft") {
+      this._draft = ev.target.value; // no re-render: keep the cursor where it is
+      return;
+    }
     if (ev.target.id !== "search") return;
     this._search = ev.target.value;
     this._focusSearch = true;
@@ -753,10 +854,31 @@ const STYLE = `
     color: var(--secondary-text-color);
     background: var(--secondary-background-color, #f5f5f5);
   }
-  .row {
-    display: flex; justify-content: space-between; gap: 12px;
-    padding: 12px 16px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08));
+  .row { padding: 12px 16px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08)); }
+  .row .line { display: flex; justify-content: space-between; gap: 12px; }
+  .row.editable { cursor: pointer; }
+  .row.editable:hover { background: var(--secondary-background-color, #f7f7f7); }
+  .row.editing { cursor: default; background: var(--secondary-background-color, #f7f7f7); }
+  .note {
+    margin-top: 4px; font-size: 13px; font-style: italic;
+    color: var(--primary-text-color); overflow-wrap: anywhere; white-space: pre-wrap;
   }
+  .editor { margin-top: 10px; }
+  .editor textarea {
+    display: block; width: 100%; min-height: 72px; resize: vertical;
+    font: inherit; font-size: 16px; padding: 10px 12px;
+    color: var(--primary-text-color);
+    background: var(--card-background-color, #fff);
+    border: 1px solid var(--divider-color, rgba(0,0,0,.2)); border-radius: 10px;
+  }
+  .editor-buttons { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 8px; }
+  .editor-buttons > span { display: flex; gap: 8px; align-items: center; }
+  button.filled {
+    border: none; border-radius: 18px; padding: 8px 18px; font: inherit; font-weight: 500;
+    background: var(--primary-color); color: var(--text-primary-color, #fff); cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  button.text.danger { color: var(--error-color, #db4437); }
   .day + .row, .list-title + .row { border-top: none; }
   .row.pending { opacity: .8; }
   .desc { min-width: 0; }

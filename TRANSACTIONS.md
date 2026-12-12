@@ -40,6 +40,15 @@ amount and the balance after each one; current reservations are listed on top,
 and the period's money in, money out, opening and closing balance are summed up.
 **Download CSV** saves the period from the browser.
 
+Tap a booked transaction to add a **note** (up to 500 characters); tap it again to
+change or delete it. Notes show under the transaction, are found by the search and
+are included in the CSV. They are kept in `.storage/enablebanking.notes`, apart
+from the archive, so a sync never touches them, and they stay when a bank is
+removed with **Keep transaction history** on. Turning that option off deletes the
+notes together with the history. A note belongs to the bank's reference of the
+transaction; for the rare transaction without one, a note is lost if the bank later
+changes that transaction's text.
+
 The page reads the local archive only, so it never calls the bank. The balance
 column is calculated backwards from the account's current balance (reservations
 added back for "available" balance types), so it is only as complete as the
