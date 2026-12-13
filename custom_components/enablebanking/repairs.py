@@ -5,6 +5,12 @@ from __future__ import annotations
 from homeassistant.components.repairs import FlowType, RepairsFlow, RepairsFlowResult
 from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_RECONFIGURE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import issue_registry as ir
+
+try:
+    import probatio as vol
+except ImportError:
+    import voluptuous as vol  # type: ignore[no-redef]
 
 from .const import DOMAIN
 
@@ -25,6 +31,25 @@ class ConsentRepairFlow(RepairsFlow):
         self._data = data
 
     async def async_step_init(self, user_input: dict[str, str] | None = None) -> RepairsFlowResult:
+        """Explain the repair, then hand off to the config flow."""
+        if user_input is None:
+            return self.async_show_form(
+                step_id="confirm",
+                data_schema=vol.Schema({}),
+                description_placeholders=self._placeholders(),
+            )
+        return await self._async_open_config_flow()
+
+    def _placeholders(self) -> dict[str, str]:
+        issue_id = self.context.get("issue_id") if self.context else None
+        if not isinstance(issue_id, str):
+            return {}
+        issue = ir.async_get(self.hass).async_get_issue(DOMAIN, issue_id)
+        if issue is None or not issue.translation_placeholders:
+            return {}
+        return dict(issue.translation_placeholders)
+
+    async def _async_open_config_flow(self) -> RepairsFlowResult:
         """Hand off to the config flow that actually talks to the bank."""
         entry_id = self._data.get("entry_id")
         action = self._data.get("action")

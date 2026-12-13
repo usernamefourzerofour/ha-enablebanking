@@ -53,6 +53,7 @@ from custom_components.enablebanking.errors import (
     EnableBankingSessionError,
 )
 from custom_components.enablebanking.models import AccountBalance
+from custom_components.enablebanking.repairs import ConsentRepairFlow
 from custom_components.enablebanking.sensor import EnableBankingConsentSensor
 
 ROOT = Path("custom_components/enablebanking")
@@ -210,6 +211,10 @@ def test_strings_keep_the_numbered_reauth_steps():
     assert "{name}" in dutch_step["title"]
     assert "{auth_url}" in dutch_step["description"]
     assert "{login_method}" in dutch_step["description"]
+    for key, issue in strings["issues"].items():
+        assert "description" not in issue
+        assert "confirm" in issue["fix_flow"]["step"]
+        assert dutch["issues"][key]["fix_flow"]["step"]["confirm"]["description"]
 
 
 async def test_reauth_with_stored_key_opens_on_the_bank_link(hass, bank_patches):
@@ -450,6 +455,33 @@ async def test_refresh_button_and_service_use_the_same_poll(hass):
     assert coordinator.async_refresh.await_count == 2
     await async_poll_coordinator(coordinator)
     assert coordinator.async_refresh.await_count == 3
+
+
+async def test_repair_opens_with_a_confirm_step(hass):
+    entry = _entry(hass)
+    issue_id = f"consent_{entry.entry_id}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue_id,
+        is_fixable=True,
+        is_persistent=True,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key="consent_revoked",
+        translation_placeholders={
+            "name": "Sydbank",
+            "login_method": "MitID",
+            "agreed_until": "28 May 2027",
+        },
+        data={"entry_id": entry.entry_id, "action": "reauth"},
+    )
+    flow = ConsentRepairFlow({"entry_id": entry.entry_id, "action": "reauth"})
+    flow.hass = hass
+    flow.context = {"issue_id": issue_id}
+    result = await flow.async_step_init()
+    assert result["type"] == "form"
+    assert result["step_id"] == "confirm"
+    assert result["description_placeholders"]["name"] == "Sydbank"
 
 
 async def test_removing_the_bank_clears_the_notice(hass, bank_patches):
