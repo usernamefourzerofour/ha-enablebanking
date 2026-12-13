@@ -3,6 +3,17 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.11.0b3] - 2026-12-13
+
+### Added
+- **Re-authorisation is hard to miss.** When the bank rejects the consent, a persistent notification names the bank and includes the bank login link (refreshed about every 50 minutes, because the link expires after an hour). A repair under Settings → System → Repairs stays until a poll succeeds and opens the re-authentication flow. The same repair warns from 14 days before the agreed end date.
+- **Consent status.** Balance sensors and a Consent sensor report `ok`, `expiring`, `expired` or `revoked`. After the bank rejects the session, the old agreed end date is no longer shown as `consent_expires_at`.
+- **Refresh balances button** on the bank device. It runs the same poll as `enablebanking.refresh`, for that bank only.
+
+### Changed
+- **Re-authentication opens on the bank link** when the private key and application ID are already stored, with numbered steps: open the link, log in (MitID for Danish banks), copy the `code`, paste it.
+- **A successful re-authentication polls immediately**, and so does setup when cached balances are already stale, unless every account is still inside a PSD2 back-off.
+
 ## [0.11.0b2] - 2026-12-12
 
 ### Fixed

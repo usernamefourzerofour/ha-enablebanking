@@ -43,8 +43,8 @@
         }
       },
       "reauth_auth": {
-        "title": "Authorise at your bank",
-        "description": "**[Open this link to re-authorise at your bank]({auth_url})**\n\nPaste the `code` value from the redirect URL below.\n\nA link is valid for about an hour. If the bank shows an error, or the address on enablebanking.com has `error=` instead of `code=`, submit with the field empty to get a new link.",
+        "title": "Re-authorise at {name}",
+        "description": "**Re-authorise {name}**\n\n1. **[Open this link]({auth_url})**\n2. Log in with **{login_method}** and approve access.\n3. Copy the `code` from the address bar (everything after `?code=`).\n4. Paste the code below and submit.\n\n{auth_url}\n\nThe link works for about an hour. If the bank shows an error, or the address contains `error=` instead of `code=`, leave the field empty and submit to get a new link.",
         "data": {
           "auth_code": "Authorisation code"
         },
@@ -88,6 +88,66 @@
     "sensor": {
       "balance": {
         "name": "Balance"
+      },
+      "consent": {
+        "name": "Consent",
+        "state": {
+          "ok": "OK",
+          "expiring": "Expiring",
+          "expired": "Expired",
+          "revoked": "Revoked"
+        }
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Refresh balances"
+      }
+    }
+  },
+  "issues": {
+    "consent_revoked": {
+      "title": "{name} needs re-authorisation",
+      "description": "**{name}** stopped updating because the bank revoked the consent before {agreed_until}. That date is the original agreement, not a working consent.\n\nPress **Fix** to re-authenticate: open the bank link, log in with {login_method}, copy the `code` from the address bar, and paste it in. A notification with the same steps is posted as well. Its bank link works for about an hour and is refreshed until this is fixed.",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "This bank has been removed.",
+          "continue_reauth": "Continue in the re-authentication dialog.",
+          "continue_reconfigure": "Continue in the consent renewal dialog."
+        }
+      }
+    },
+    "consent_expired": {
+      "title": "{name} needs re-authorisation",
+      "description": "**{name}** stopped updating because the bank consent has expired.\n\nPress **Fix** to re-authenticate: open the bank link, log in with {login_method}, copy the `code` from the address bar, and paste it in. A notification with the same steps is posted as well. Its bank link works for about an hour and is refreshed until this is fixed.",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "This bank has been removed.",
+          "continue_reauth": "Continue in the re-authentication dialog.",
+          "continue_reconfigure": "Continue in the consent renewal dialog."
+        }
+      }
+    },
+    "consent_rejected": {
+      "title": "{name} needs re-authorisation",
+      "description": "Enable Banking rejected the connection for **{name}**.\n\nPress **Fix**. If the saved private key is still valid and the consent is alive, confirming it finishes the repair. If the consent has ended, the next screen has the bank link.",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "This bank has been removed.",
+          "continue_reauth": "Continue in the re-authentication dialog.",
+          "continue_reconfigure": "Continue in the consent renewal dialog."
+        }
+      }
+    },
+    "consent_expiring": {
+      "title": "{name} consent expires soon",
+      "description": "The **{name}** consent expires in {days} day(s). Press **Fix** to renew it at the bank before balances go stale.",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "This bank has been removed.",
+          "continue_reauth": "Continue in the re-authentication dialog.",
+          "continue_reconfigure": "Continue in the consent renewal dialog."
+        }
       }
     }
   },

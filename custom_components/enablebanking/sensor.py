@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -19,12 +18,21 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import StateType
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import slugify
 from homeassistant.util.dt import utcnow
 
-from .const import CONF_ASPSP_NAME, DEFAULT_SCAN_INTERVAL, DOMAIN
+from .consent import (
+    CONSENT_EXPIRED,
+    CONSENT_EXPIRING,
+    CONSENT_OK,
+    CONSENT_REVOKED,
+    consent_state_attributes,
+    poll_is_stale,
+)
+from .const import CONF_ASPSP_NAME, DOMAIN
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
-from .entity import EnableBankingEntity, account_unique_id
+from .entity import EnableBankingEntity, account_unique_id, bank_device_info
 from .models import AccountBalance
 
 _LOGGER = logging.getLogger(__name__)
@@ -101,6 +109,7 @@ async def async_setup_entry(
         _apply_iban_entity_ids(hass, entry, coordinator)
 
     _async_add_for_new_accounts()
+    async_add_entities([EnableBankingConsentSensor(coordinator)])
     entry.async_on_unload(coordinator.async_add_listener(_async_add_for_new_accounts))
 
 
@@ -279,22 +288,55 @@ class EnableBankingBalanceSensor(EnableBankingEntity, SensorEntity):
         attrs["last_error"] = self.coordinator.last_error
         attrs["account_id"] = self._stable_id
         attrs.update(self.coordinator.transactions.status(self._stable_id))
-        attrs["stale"] = _is_stale(account, self.coordinator.update_interval)
-
-        data = self.coordinator.data
-        if data is not None and data.consent_expires_at is not None:
-            attrs["consent_expires_at"] = data.consent_expires_at.isoformat()
-            attrs["consent_days_remaining"] = max(0, (data.consent_expires_at - utcnow()).days)
-
+        attrs["stale"] = poll_is_stale(account.last_polled_at, utcnow())
+        attrs.update(consent_state_attributes(self.coordinator.consent_view()))
         return attrs
 
 
-def _is_stale(account: AccountBalance, update_interval: timedelta | None) -> bool:
-    """True if the last successful poll for this account is older than 2x interval."""
-    if account.last_polled_at is None:
+CONSENT_SENSOR = SensorEntityDescription(
+    key="consent",
+    translation_key="consent",
+    device_class=SensorDeviceClass.ENUM,
+    options=[CONSENT_OK, CONSENT_EXPIRING, CONSENT_EXPIRED, CONSENT_REVOKED],
+    icon="mdi:shield-account",
+)
+
+
+class EnableBankingConsentSensor(CoordinatorEntity[EnableBankingCoordinator], SensorEntity):
+    """One consent-status sensor per bank, not per account.
+
+    The state is ``ok``, ``expiring``, ``expired`` or ``revoked``. A future
+    agreed end date does not keep this at ``ok`` after the bank has rejected
+    the session.
+    """
+
+    _attr_has_entity_name = True
+    _attr_attribution = "Data via Enable Banking AIS (PSD2)"
+    entity_description = CONSENT_SENSOR
+
+    def __init__(self, coordinator: EnableBankingCoordinator) -> None:
+        super().__init__(coordinator)
+        entry = coordinator.config_entry
+        self._attr_unique_id = f"{entry.entry_id}_consent"
+        self._attr_device_info = bank_device_info(entry)
+
+    @property
+    def available(self) -> bool:
         return True
-    interval = update_interval or timedelta(seconds=DEFAULT_SCAN_INTERVAL)
-    # homeassistant-stubs types dt_util.utcnow as Incomplete, so the comparison
-    # below is Any as far as mypy is concerned. bool() keeps strict mode happy
-    # without an ignore comment.
-    return bool((utcnow() - account.last_polled_at) > 2 * interval)
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.consent_view().status
+
+    @property
+    def icon(self) -> str:
+        status = self.coordinator.consent_view().status
+        if status == CONSENT_OK:
+            return "mdi:shield-check"
+        if status == CONSENT_EXPIRING:
+            return "mdi:shield-alert"
+        return "mdi:shield-off"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return consent_state_attributes(self.coordinator.consent_view())

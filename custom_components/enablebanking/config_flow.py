@@ -37,6 +37,7 @@ except ImportError:
     import voluptuous as vol  # type: ignore[no-redef]
 
 from .api import EnableBankingClient
+from .consent import bank_login_method
 from .const import (
     CONF_APP_ID,
     CONF_ASPSP_COUNTRY,
@@ -51,6 +52,7 @@ from .const import (
     PSU_BUSINESS,
     PSU_PERSONAL,
 )
+from .coordinator import async_prepare_reload_poll
 from .errors import (
     EnableBankingAPIError,
     EnableBankingAuthenticationError,
@@ -299,7 +301,10 @@ class EnableBankingConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id=step_id,
             data_schema=vol.Schema({vol.Optional(CONF_AUTH_CODE): str}),
-            description_placeholders={"auth_url": self._auth_url},
+            description_placeholders={
+                "auth_url": self._auth_url,
+                "login_method": bank_login_method(self._aspsp_country),
+            },
             errors=errors,
         )
 
@@ -372,7 +377,119 @@ class EnableBankingConfigFlow(ConfigFlow, domain=DOMAIN):
     # ------------------------------------------------------------------ #
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> ConfigFlowResult:
+        """Start reauth on the bank link when the stored key still works.
+
+        A still-valid session is left on the key form. Confirming that stays a
+        button press, so a rejected balance call cannot reload the entry by
+        itself on every poll.
+        """
+        entry = self._get_reauth_entry()
+        private_key = entry.data.get(CONF_PRIVATE_KEY, "")
+        app_id = entry.data.get(CONF_APP_ID, "")
+        if (
+            isinstance(private_key, str)
+            and private_key.strip()
+            and isinstance(app_id, str)
+            and app_id.strip()
+        ):
+            opened = await self._async_open_bank_reauth(entry, private_key.strip(), app_id.strip())
+            if opened is not None:
+                return opened
         return await self.async_step_reauth_jwt()
+
+    async def _async_open_bank_reauth(
+        self, entry: ConfigEntry, private_key: str, app_id: str
+    ) -> ConfigFlowResult | None:
+        """Open the bank link, or None when the key form should be shown instead.
+
+        None covers a still-valid session and credentials this method could not
+        check. A connection failure returns the key form with the error filled in.
+        """
+        errors: dict[str, str] = {}
+        jwt = self._mint_jwt_or_none(private_key, app_id, errors)
+        if jwt is None:
+            return await self._async_show_reauth_jwt_form(entry, errors)
+
+        http = async_get_clientsession(self.hass)
+        client = EnableBankingClient.for_config_flow(http, jwt)
+        try:
+            self._aspsps = await client.async_get_aspsps()
+        except EnableBankingAuthenticationError:
+            return await self._async_show_reauth_jwt_form(entry, {"base": "invalid_auth"})
+        except EnableBankingConnectionError:
+            return await self._async_show_reauth_jwt_form(entry, {"base": "cannot_connect"})
+        except Exception:
+            _LOGGER.exception("Unexpected error validating credentials during reauth")
+            return await self._async_show_reauth_jwt_form(entry, {"base": "unknown"})
+
+        existing_session_id = entry.data.get(CONF_SESSION_ID, "")
+        if isinstance(existing_session_id, str) and existing_session_id:
+            session_client = EnableBankingClient(http, jwt, existing_session_id)
+            try:
+                await session_client.async_validate()
+            except (EnableBankingAuthenticationError, EnableBankingSessionError):
+                pass
+            except EnableBankingConnectionError:
+                return await self._async_show_reauth_jwt_form(entry, {"base": "cannot_connect"})
+            except Exception:
+                _LOGGER.exception("Unexpected error during smart reauth")
+                return await self._async_show_reauth_jwt_form(entry, {"base": "unknown"})
+            else:
+                return None
+
+        aspsp_name = entry.data.get(CONF_ASPSP_NAME, "")
+        aspsp_country = entry.data.get(CONF_ASPSP_COUNTRY, "")
+        psu_type = entry.data.get(CONF_PSU_TYPE, PSU_PERSONAL)
+        if not isinstance(aspsp_name, str):
+            aspsp_name = ""
+        if not isinstance(aspsp_country, str):
+            aspsp_country = ""
+        if not isinstance(psu_type, str):
+            psu_type = PSU_PERSONAL
+        self._jwt = jwt
+        self._private_key = private_key
+        self._app_id = app_id
+        self._aspsp_name = aspsp_name
+        self._aspsp_country = aspsp_country
+        self._psu_type = psu_type
+        try:
+            self._auth_url = await client.async_start_auth(aspsp_name, aspsp_country, psu_type)
+        except EnableBankingConnectionError:
+            return await self._async_show_reauth_jwt_form(entry, {"base": "cannot_connect"})
+        except Exception:
+            _LOGGER.exception("Unexpected error starting reauth")
+            return await self._async_show_reauth_jwt_form(entry, {"base": "unknown"})
+        return await self.async_step_reauth_auth()
+
+    async def _async_show_reauth_jwt_form(
+        self, entry: ConfigEntry, errors: dict[str, str]
+    ) -> ConfigFlowResult:
+        existing = self._credentials_from_existing_entries(exclude_entry=entry)
+        if not existing:
+            pk_fb = entry.data.get(CONF_PRIVATE_KEY, "")
+            app_id_fb = entry.data.get(CONF_APP_ID, "")
+            if pk_fb and app_id_fb:
+                existing = (pk_fb, app_id_fb)
+        aspsp_name = entry.data.get(CONF_ASPSP_NAME, "your bank")
+        if not isinstance(aspsp_name, str):
+            aspsp_name = "your bank"
+        return self.async_show_form(
+            step_id="reauth_jwt",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_PRIVATE_KEY,
+                        default=existing[0] if existing else vol.UNDEFINED,
+                    ): TextSelector(TextSelectorConfig(multiline=True, type=TextSelectorType.TEXT)),
+                    vol.Required(
+                        CONF_APP_ID,
+                        default=existing[1] if existing else vol.UNDEFINED,
+                    ): str,
+                }
+            ),
+            description_placeholders={"aspsp_name": aspsp_name},
+            errors=errors,
+        )
 
     async def async_step_reauth_jwt(
         self, user_input: dict[str, Any] | None = None
@@ -425,6 +542,7 @@ class EnableBankingConfigFlow(ConfigFlow, domain=DOMAIN):
                             "session %s > skipping bank authorisation",
                             existing_session_id[:8],
                         )
+                        await async_prepare_reload_poll(self.hass, entry)
                         return self.async_update_reload_and_abort(
                             entry,
                             data_updates={
@@ -452,32 +570,7 @@ class EnableBankingConfigFlow(ConfigFlow, domain=DOMAIN):
                 else:
                     return await self.async_step_reauth_auth()
 
-        existing = self._credentials_from_existing_entries(exclude_entry=entry)
-        # Fall back to this entry's own stored credentials if no other entry has them.
-        if not existing:
-            pk_fb = entry.data.get(CONF_PRIVATE_KEY, "")
-            app_id_fb = entry.data.get(CONF_APP_ID, "")
-            if pk_fb and app_id_fb:
-                existing = (pk_fb, app_id_fb)
-
-        aspsp_name = entry.data.get(CONF_ASPSP_NAME, "your bank")
-        return self.async_show_form(
-            step_id="reauth_jwt",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_PRIVATE_KEY,
-                        default=existing[0] if existing else vol.UNDEFINED,
-                    ): TextSelector(TextSelectorConfig(multiline=True, type=TextSelectorType.TEXT)),
-                    vol.Required(
-                        CONF_APP_ID,
-                        default=existing[1] if existing else vol.UNDEFINED,
-                    ): str,
-                }
-            ),
-            description_placeholders={"aspsp_name": aspsp_name},
-            errors=errors,
-        )
+        return await self._async_show_reauth_jwt_form(entry, errors)
 
     async def async_step_reauth_auth(
         self, user_input: dict[str, Any] | None = None
@@ -589,6 +682,7 @@ class EnableBankingConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 # The reason is passed explicitly: left out, HA 2026.10 shows its
                 # own generic text and drops this integration's abort message.
+                await async_prepare_reload_poll(self.hass, entry)
                 return self.async_update_reload_and_abort(
                     entry,
                     reason=success_reason,

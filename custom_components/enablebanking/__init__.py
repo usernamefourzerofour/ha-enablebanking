@@ -14,7 +14,13 @@ from homeassistant.loader import async_get_integration
 
 from .api import EnableBankingClient
 from .const import CONF_JWT, CONF_SESSION_ID, DOMAIN, STARTUP_JITTER_SECONDS
-from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
+from .coordinator import (
+    EnableBankingConfigEntry,
+    EnableBankingCoordinator,
+    async_poll_coordinator,
+    consume_poll_on_setup,
+    dismiss_entry_prompts,
+)
 from .llm_api import async_remove_llm_api, async_setup_llm_api
 from .notes import async_get_notes
 from .services import SERVICE_GET_TRANSACTIONS, register_transaction_service
@@ -24,7 +30,7 @@ from .transactions import CONF_KEEP_ON_REMOVE, TransactionArchive
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = [Platform.SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON]
 
 SERVICE_REFRESH = "refresh"
 
@@ -43,10 +49,8 @@ def _register_services(hass: HomeAssistant) -> None:
         entries: list[EnableBankingConfigEntry] = hass.config_entries.async_entries(DOMAIN)
         for entry in entries:
             coordinator = getattr(entry, "runtime_data", None)
-            if coordinator is None:
-                continue
-            _LOGGER.debug("enablebanking.refresh: forcing poll for entry %s", entry.entry_id)
-            await coordinator.async_refresh()
+            if isinstance(coordinator, EnableBankingCoordinator):
+                await async_poll_coordinator(coordinator)
 
     hass.services.async_register(DOMAIN, SERVICE_REFRESH, _handle_refresh)
     register_transaction_service(hass)
@@ -90,18 +94,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry
     for unsub in coordinator.register_scheduled_polls():
         entry.async_on_unload(unsub)
 
-    # Catch up if we missed a scheduled slot while HA was down.
-    if coordinator.needs_catchup():
-        delay = random.uniform(0, STARTUP_JITTER_SECONDS)
+    # A restart with a stored consent failure should nag before the poll.
+    await coordinator.async_notice_stored_consent()
+
+    # Poll immediately after re-authentication. Otherwise poll when a scheduled
+    # slot was missed or the cached balances are already stale, unless every
+    # account is still inside a PSD2 back-off. The poll is enablebanking.refresh.
+    forced = consume_poll_on_setup(hass, entry.entry_id)
+    if forced:
+        coordinator.clear_rate_limits()
+    if forced or coordinator.needs_setup_poll():
+        delay = 0.0 if forced else random.uniform(0, STARTUP_JITTER_SECONDS)
         _LOGGER.debug(
-            "Catch-up refresh for entry %s scheduled in %.0f s (last_refresh=%s)",
+            "Refresh for entry %s scheduled in %.0f s (last_refresh=%s, forced=%s)",
             entry.entry_id,
             delay,
             coordinator.last_refresh,
+            forced,
         )
 
         async def _catchup(_now: datetime) -> None:
-            await coordinator.async_refresh()
+            await async_poll_coordinator(coordinator)
 
         entry.async_on_unload(async_call_later(hass, delay, _catchup))
     else:
@@ -137,6 +150,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: EnableBankingConfigEntr
     picked up again when the same bank account is added back. CSV exports are
     never touched.
     """
+    dismiss_entry_prompts(hass, entry.entry_id)
     archive = TransactionArchive(hass, entry.entry_id)
     if entry.options.get(CONF_KEEP_ON_REMOVE, True):
         await archive.async_retain()
