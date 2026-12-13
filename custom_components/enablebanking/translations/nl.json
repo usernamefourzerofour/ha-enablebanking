@@ -43,8 +43,8 @@
         }
       },
       "reauth_auth": {
-        "title": "Autoriseer bij je bank",
-        "description": "**[Open deze link om opnieuw bij je bank te autoriseren]({auth_url})**\n\nPlak de waarde van `code` uit de omleidings-URL hieronder.\n\nEen link is ongeveer een uur geldig. Geeft de bank een fout, of staat er in het adres op enablebanking.com `error=` in plaats van `code=`? Verstuur dan met een leeg veld voor een nieuwe link.",
+        "title": "Opnieuw autoriseren bij {name}",
+        "description": "**Autoriseer {name} opnieuw**\n\n1. **[Open deze link]({auth_url})**\n2. Log in met **{login_method}** en keur de toegang goed.\n3. Kopieer de `code` uit de adresbalk (alles na `?code=`).\n4. Plak de code hieronder en verstuur.\n\n{auth_url}\n\nDe link werkt ongeveer een uur. Geeft de bank een fout, of staat er `error=` in het adres in plaats van `code=`? Laat het veld leeg en verstuur om een nieuwe link te krijgen.",
         "data": {
           "auth_code": "Autorisatiecode"
         },
@@ -88,6 +88,86 @@
     "sensor": {
       "balance": {
         "name": "Saldo"
+      },
+      "consent": {
+        "name": "Toestemming",
+        "state": {
+          "ok": "OK",
+          "expiring": "Verloopt binnenkort",
+          "expired": "Verlopen",
+          "revoked": "Ingetrokken"
+        }
+      }
+    },
+    "button": {
+      "refresh": {
+        "name": "Saldi verversen"
+      }
+    }
+  },
+  "issues": {
+    "consent_revoked": {
+      "title": "{name} moet opnieuw geautoriseerd worden",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "Deze bank is verwijderd.",
+          "continue_reauth": "Ga verder in het venster voor opnieuw autoriseren.",
+          "continue_reconfigure": "Ga verder in het venster om de toestemming te vernieuwen."
+        },
+        "step": {
+          "confirm": {
+            "title": "{name} opnieuw autoriseren",
+            "description": "**{name}** werkt niet meer omdat de bank de toestemming heeft ingetrokken, vóór {agreed_until}. Die datum is de oorspronkelijke afspraak, geen werkende toestemming.\n\nVerstuur om de banklogin te openen. Log in met {login_method}, kopieer de `code` uit de adresbalk en plak die. Er staat ook een melding met dezelfde stappen. Die banklink werkt ongeveer een uur en wordt ververst tot dit is opgelost."
+          }
+        }
+      }
+    },
+    "consent_expired": {
+      "title": "{name} moet opnieuw geautoriseerd worden",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "Deze bank is verwijderd.",
+          "continue_reauth": "Ga verder in het venster voor opnieuw autoriseren.",
+          "continue_reconfigure": "Ga verder in het venster om de toestemming te vernieuwen."
+        },
+        "step": {
+          "confirm": {
+            "title": "{name} opnieuw autoriseren",
+            "description": "**{name}** werkt niet meer omdat de banktoestemming is verlopen.\n\nVerstuur om de banklogin te openen. Log in met {login_method}, kopieer de `code` uit de adresbalk en plak die. Er staat ook een melding met dezelfde stappen. Die banklink werkt ongeveer een uur en wordt ververst tot dit is opgelost."
+          }
+        }
+      }
+    },
+    "consent_rejected": {
+      "title": "{name} moet opnieuw geautoriseerd worden",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "Deze bank is verwijderd.",
+          "continue_reauth": "Ga verder in het venster voor opnieuw autoriseren.",
+          "continue_reconfigure": "Ga verder in het venster om de toestemming te vernieuwen."
+        },
+        "step": {
+          "confirm": {
+            "title": "{name} opnieuw autoriseren",
+            "description": "Enable Banking heeft de verbinding voor **{name}** geweigerd.\n\nVerstuur om verder te gaan. Als de opgeslagen privésleutel nog geldig is en de toestemming nog leeft, is bevestigen genoeg. Is de toestemming afgelopen, dan heeft het volgende scherm de banklink."
+          }
+        }
+      }
+    },
+    "consent_expiring": {
+      "title": "Toestemming voor {name} verloopt binnenkort",
+      "fix_flow": {
+        "abort": {
+          "entry_removed": "Deze bank is verwijderd.",
+          "continue_reauth": "Ga verder in het venster voor opnieuw autoriseren.",
+          "continue_reconfigure": "Ga verder in het venster om de toestemming te vernieuwen."
+        },
+        "step": {
+          "confirm": {
+            "title": "Toestemming voor {name} vernieuwen",
+            "description": "De toestemming voor **{name}** verloopt over {days} dag(en). Verstuur om die bij de bank te vernieuwen voordat de saldi verouderen."
+          }
+        }
       }
     }
   },

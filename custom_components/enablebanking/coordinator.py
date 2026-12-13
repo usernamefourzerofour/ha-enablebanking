@@ -35,27 +35,51 @@ from typing import Any
 from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant
-from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
 from .api import EnableBankingClient
+from .consent import (
+    AUTH_LINK_REFRESH,
+    CONSENT_EXPIRED,
+    CONSENT_REVOKED,
+    ISSUE_EXPIRED,
+    ISSUE_EXPIRING,
+    ISSUE_REJECTED,
+    ISSUE_REVOKED,
+    ConsentView,
+    bank_login_method,
+    build_consent_view,
+    classify_invalid,
+    consent_issue_id,
+    expiry_notification_id,
+    poll_is_stale,
+    reauth_notice,
+    reauth_notification_id,
+)
 from .const import (
     CONF_APP_ID,
+    CONF_ASPSP_COUNTRY,
     CONF_ASPSP_NAME,
     CONF_CONSENT_EXPIRES_AT,
     CONF_JWT,
     CONF_PRIVATE_KEY,
+    CONF_PSU_TYPE,
     CONSENT_WARNING_DAYS,
     DOMAIN,
     POLL_HOURS,
+    PSU_PERSONAL,
     STORAGE_VERSION,
 )
 from .errors import (
     EnableBankingAPIError,
     EnableBankingAuthenticationError,
     EnableBankingConnectionError,
+    EnableBankingError,
     EnableBankingRateLimitError,
     EnableBankingSessionError,
 )
@@ -75,6 +99,67 @@ type EnableBankingConfigEntry = ConfigEntry[EnableBankingCoordinator]
 # Back-off one scheduled cycle on a 429. With 4-hour gaps between polls
 # this effectively retries at the next slot.
 _BACK_OFF = timedelta(hours=4)
+
+_POLL_ON_SETUP = f"{DOMAIN}_poll_on_setup"
+
+
+def request_poll_on_setup(hass: HomeAssistant, entry_id: str) -> None:
+    """Ask the next setup of this entry to poll immediately.
+
+    Used after re-authentication. The flag lives only in memory: a later
+    restart still polls when the cached balances are stale.
+    """
+    pending = hass.data.setdefault(_POLL_ON_SETUP, set())
+    if isinstance(pending, set):
+        pending.add(entry_id)
+
+
+def consume_poll_on_setup(hass: HomeAssistant, entry_id: str) -> bool:
+    """Return True once when setup should poll without waiting for a slot."""
+    pending = hass.data.get(_POLL_ON_SETUP)
+    if not isinstance(pending, set) or entry_id not in pending:
+        return False
+    pending.discard(entry_id)
+    return True
+
+
+def dismiss_entry_prompts(hass: HomeAssistant, entry_id: str) -> None:
+    """Remove the consent notification and the repair for one bank."""
+    persistent_notification.async_dismiss(hass, reauth_notification_id(entry_id))
+    persistent_notification.async_dismiss(hass, expiry_notification_id(entry_id))
+    ir.async_delete_issue(hass, DOMAIN, consent_issue_id(entry_id))
+
+
+async def async_poll_coordinator(coordinator: EnableBankingCoordinator) -> None:
+    """Poll one bank now. This is the body of ``enablebanking.refresh``."""
+    _LOGGER.debug(
+        "enablebanking.refresh: forcing poll for entry %s",
+        coordinator.config_entry.entry_id,
+    )
+    await coordinator.async_refresh()
+
+
+async def async_prepare_reload_poll(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> None:
+    """Clear a stored consent failure and poll as soon as the entry reloads."""
+    runtime = getattr(entry, "runtime_data", None)
+    if isinstance(runtime, EnableBankingCoordinator):
+        await runtime.async_clear_consent_problem()
+    request_poll_on_setup(hass, entry.entry_id)
+
+
+def _entry_name(entry: ConfigEntry) -> str:
+    title = entry.title.strip() if isinstance(entry.title, str) else ""
+    if title:
+        return title
+    name = entry.data.get(CONF_ASPSP_NAME)
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return "your bank"
+
+
+def _notification_showing(hass: HomeAssistant, notification_id: str) -> bool:
+    notes = hass.data.get(persistent_notification.DOMAIN)
+    return isinstance(notes, dict) and notification_id in notes
 
 
 class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
@@ -99,8 +184,16 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
         self.transactions = TransactionArchive(hass, entry.entry_id)
         self.last_refresh: datetime | None = None
         self.last_error: str = ""
-        self._warned_expiry = False
+        # Set when the bank has rejected the session. Survives a restart via
+        # the cache file so the sensors do not claim the old end date is valid
+        # before the next poll.
+        self.consent_invalid: str | None = None
         self._cached: dict[str, AccountBalance] = {}
+        self._auth_url: str | None = None
+        self._auth_link_at: datetime | None = None
+        self._link_refresh_unsub: CALLBACK_TYPE | None = None
+        self._link_cleanup_registered = False
+        self._expiry_days_notified: int | None = None
         # Pre-0.6.5 cache entries were keyed by the session uid and carry no
         # stable_id, so they can't seed a (stable_id-keyed) sensor directly.
         # We hold them here and adopt them on the first poll > which knows the
@@ -184,6 +277,43 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
             return True
         return self.last_refresh < self.most_recent_scheduled_time(now)
 
+    def needs_setup_poll(self) -> bool:
+        """True when setup should poll instead of waiting for the next slot.
+
+        A missed schedule slot, or a balance older than the sensor stale
+        threshold. Skipped while every cached account is inside a PSD2
+        back-off. Re-authentication clears that back-off first: the new
+        consent is polled immediately.
+        """
+        if self._all_accounts_rate_limited():
+            return False
+        if self.needs_catchup():
+            return True
+        now = dt_util.utcnow()
+        return any(poll_is_stale(ab.last_polled_at, now) for ab in self._cached.values())
+
+    def _all_accounts_rate_limited(self) -> bool:
+        now = dt_util.utcnow()
+        if not self._cached:
+            return False
+        return all(
+            ab.rate_limited_until is not None and ab.rate_limited_until > now
+            for ab in self._cached.values()
+        )
+
+    def clear_rate_limits(self) -> None:
+        """Drop cached PSD2 back-offs so the next poll actually calls the bank."""
+        for account in self._cached.values():
+            account.rate_limited_until = None
+
+    def consent_view(self) -> ConsentView:
+        """Current consent status for sensors and notifications."""
+        return build_consent_view(
+            self._parse_consent_expires(),
+            self.consent_invalid,
+            dt_util.utcnow(),
+        )
+
     # ------------------------------------------------------------------ #
     # Cache                                                                #
     # ------------------------------------------------------------------ #
@@ -210,6 +340,10 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
                 self._legacy_by_uid[ab.account_id] = ab
 
         self.last_refresh = _parse_iso(stored.get("last_polled_at"))
+        invalid = stored.get("consent_invalid")
+        if invalid in (CONSENT_REVOKED, CONSENT_EXPIRED):
+            self.consent_invalid = invalid
+            self.last_error = "consent_expired"
 
         if self._cached:
             _LOGGER.debug(
@@ -228,6 +362,7 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
         await self._store.async_save(
             {
                 "last_polled_at": self.last_refresh.isoformat() if self.last_refresh else None,
+                "consent_invalid": self.consent_invalid,
                 "accounts": {
                     stable_id: _balance_to_stored(ab) for stable_id, ab in self._cached.items()
                 },
@@ -308,11 +443,21 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
         except EnableBankingAuthenticationError as err:
             self.last_error = "auth"
             _LOGGER.warning("JWT rejected: %s > triggering reauth", err)
+            await self._async_notice_reauth(session_dead=self.consent_invalid is not None)
             self.config_entry.async_start_reauth(self.hass)
             return self._cached_snapshot()
         except EnableBankingSessionError as err:
             self.last_error = "consent_expired"
+            invalid = classify_invalid(self._parse_consent_expires(), now)
+            changed = self.consent_invalid != invalid
+            self.consent_invalid = invalid
             _LOGGER.warning("Session expired: %s > triggering reauth", err)
+            if changed:
+                try:
+                    await self._save_cache()
+                except Exception:
+                    _LOGGER.exception("Could not store the consent state")
+            await self._async_notice_reauth(session_dead=True)
             self.config_entry.async_start_reauth(self.hass)
             return self._cached_snapshot()
         except EnableBankingRateLimitError as err:
@@ -329,6 +474,8 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
             return self._cached_snapshot()
 
         self.last_error = ""
+        self.consent_invalid = None
+        self._clear_reauth_notice()
         self.last_refresh = now
         back_off_until = now + _BACK_OFF
 
@@ -385,32 +532,240 @@ class EnableBankingCoordinator(DataUpdateCoordinator[EnableBankingData]):
         return _parse_iso(self.config_entry.data.get(CONF_CONSENT_EXPIRES_AT))
 
     def _maybe_warn_expiry(self, consent_expires_at: datetime | None) -> None:
-        if consent_expires_at is None or self._warned_expiry:
+        entry_id = self.config_entry.entry_id
+        notification_id = expiry_notification_id(entry_id)
+        if consent_expires_at is None:
+            persistent_notification.async_dismiss(self.hass, notification_id)
+            ir.async_delete_issue(self.hass, DOMAIN, consent_issue_id(entry_id))
+            self._expiry_days_notified = None
             return
-        notification_id = f"{DOMAIN}_expiry_{self.config_entry.entry_id}"
         days_remaining = (consent_expires_at - dt_util.utcnow()).days
         if days_remaining > CONSENT_WARNING_DAYS:
             # Renewed (reconfigure or reauth reloads the entry with the new
             # expiry), so the warning from the old consent no longer applies.
             persistent_notification.async_dismiss(self.hass, notification_id)
+            ir.async_delete_issue(self.hass, DOMAIN, consent_issue_id(entry_id))
+            self._expiry_days_notified = None
             return
-        aspsp_name = self.config_entry.data.get(CONF_ASPSP_NAME, "your bank")
-        # Reconfigure lives in the entry's three-dot menu; there is no button on
-        # the integration card. The link opens the integration page directly.
+        name = _entry_name(self.config_entry)
+        aspsp_name = self.config_entry.data.get(CONF_ASPSP_NAME, name)
+        if not isinstance(aspsp_name, str) or not aspsp_name:
+            aspsp_name = name
+        # Recreate a dismissed notification on the next poll, and refresh the
+        # text when the day count changes. The repair stays until it is fixed.
+        if not (
+            _notification_showing(self.hass, notification_id)
+            and days_remaining == self._expiry_days_notified
+        ):
+            persistent_notification.async_create(
+                self.hass,
+                message=(
+                    f"Your {aspsp_name} Enable Banking consent expires in "
+                    f"{days_remaining} day(s). Open "
+                    f"[Enable Banking](/config/integrations/integration/{DOMAIN}), "
+                    f"click the **⋮** menu next to **{self.config_entry.title}** and "
+                    "choose **Reconfigure** to renew it at your bank before it expires "
+                    "and balances go stale. The same action is under "
+                    "Settings → System → Repairs."
+                ),
+                title="Enable Banking consent expiring soon",
+                notification_id=notification_id,
+            )
+            self._expiry_days_notified = days_remaining
+        self._create_consent_issue(
+            ISSUE_EXPIRING,
+            ir.IssueSeverity.WARNING,
+            "reconfigure",
+            {"name": name, "days": str(days_remaining)},
+            persistent=False,
+        )
+
+    async def async_clear_consent_problem(self) -> None:
+        """Drop a stored consent failure before the entry reloads."""
+        self.consent_invalid = None
+        self._clear_reauth_notice()
+        dismiss_entry_prompts(self.hass, self.config_entry.entry_id)
+        try:
+            await self._save_cache()
+        except Exception:
+            _LOGGER.exception("Could not clear the stored consent state")
+
+    def _clear_reauth_notice(self) -> None:
+        self._auth_url = None
+        self._auth_link_at = None
+        self._cancel_link_refresh()
+        persistent_notification.async_dismiss(
+            self.hass, reauth_notification_id(self.config_entry.entry_id)
+        )
+
+    async def async_notice_stored_consent(self) -> None:
+        """Re-post the reauth notice when a restart loaded a rejected consent."""
+        if self.consent_invalid:
+            await self._async_notice_reauth(session_dead=True)
+
+    async def _async_notice_reauth(self, *, session_dead: bool) -> None:
+        """Post or refresh the reauth notification and the repair issue.
+
+        The bank link is minted from the stored key and app id, with no user
+        input. It dies after about an hour, so a fresh one is fetched when
+        the previous one is older than that. The same notification id is
+        reused, and a repair issue stays until a poll succeeds.
+        """
+        try:
+            await self._async_notice_reauth_inner(session_dead=session_dead)
+        except Exception:
+            _LOGGER.exception("Could not post the re-authorisation notice")
+
+    async def _async_notice_reauth_inner(self, *, session_dead: bool) -> None:
+        entry_id = self.config_entry.entry_id
+        name = _entry_name(self.config_entry)
+        country = self.config_entry.data.get(CONF_ASPSP_COUNTRY)
+        if not isinstance(country, str):
+            country = None
+        now = dt_util.utcnow()
+        url: str | None = None
+        fresh = False
+        if session_dead:
+            fresh = (
+                self._auth_url is not None
+                and self._auth_link_at is not None
+                and now - self._auth_link_at < AUTH_LINK_REFRESH
+            )
+            if fresh:
+                url = self._auth_url
+            else:
+                url = await self._async_bank_auth_url()
+                if url:
+                    self._auth_url = url
+                    self._auth_link_at = now
+                else:
+                    self._auth_url = None
+            self._schedule_link_refresh()
+        else:
+            self._cancel_link_refresh()
+
+        notification_id = reauth_notification_id(entry_id)
+        if fresh and url and _notification_showing(self.hass, notification_id):
+            self._ensure_invalid_issue(name, country)
+            return
+
+        title, message = reauth_notice(
+            name,
+            country=country,
+            auth_url=url,
+            session_dead=session_dead,
+        )
+        persistent_notification.async_dismiss(self.hass, expiry_notification_id(entry_id))
         persistent_notification.async_create(
             self.hass,
-            message=(
-                f"Your {aspsp_name} Enable Banking consent expires in "
-                f"{days_remaining} day(s). Open "
-                f"[Enable Banking](/config/integrations/integration/{DOMAIN}), "
-                f"click the **⋮** menu next to **{self.config_entry.title}** and "
-                "choose **Reconfigure** to renew it at your bank before it expires "
-                "and balances go stale."
-            ),
-            title="Enable Banking consent expiring soon",
+            message=message,
+            title=title,
             notification_id=notification_id,
         )
-        self._warned_expiry = True
+        if session_dead:
+            self._ensure_invalid_issue(name, country)
+        else:
+            self._create_consent_issue(
+                ISSUE_REJECTED,
+                ir.IssueSeverity.ERROR,
+                "reauth",
+                {"name": name},
+                persistent=True,
+            )
+
+    def _ensure_invalid_issue(self, name: str, country: str | None) -> None:
+        agreed = self._parse_consent_expires()
+        if agreed is None:
+            agreed_label = "the original end date"
+        else:
+            agreed_label = dt_util.as_local(agreed).strftime("%d %b %Y")
+        key = ISSUE_REVOKED if self.consent_invalid == CONSENT_REVOKED else ISSUE_EXPIRED
+        self._create_consent_issue(
+            key,
+            ir.IssueSeverity.ERROR,
+            "reauth",
+            {
+                "name": name,
+                "login_method": bank_login_method(country),
+                "agreed_until": agreed_label,
+            },
+            persistent=True,
+        )
+
+    def _create_consent_issue(
+        self,
+        translation_key: str,
+        severity: ir.IssueSeverity,
+        action: str,
+        placeholders: dict[str, str],
+        *,
+        persistent: bool,
+    ) -> None:
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            consent_issue_id(self.config_entry.entry_id),
+            is_fixable=True,
+            is_persistent=persistent,
+            severity=severity,
+            translation_key=translation_key,
+            translation_placeholders=placeholders,
+            data={"entry_id": self.config_entry.entry_id, "action": action},
+        )
+
+    def _schedule_link_refresh(self) -> None:
+        self._cancel_link_refresh()
+        if not self._link_cleanup_registered:
+            self._link_cleanup_registered = True
+            self.config_entry.async_on_unload(self._cancel_link_refresh)
+
+        async def _refresh(_now: datetime) -> None:
+            self._link_refresh_unsub = None
+            if self.consent_invalid is None and self.last_error != "consent_expired":
+                return
+            self._auth_link_at = None
+            await self._async_notice_reauth(session_dead=True)
+
+        self._link_refresh_unsub = async_call_later(self.hass, AUTH_LINK_REFRESH, _refresh)
+
+    def _cancel_link_refresh(self) -> None:
+        unsub = self._link_refresh_unsub
+        self._link_refresh_unsub = None
+        if unsub is not None:
+            unsub()
+
+    async def _async_bank_auth_url(self) -> str | None:
+        """Mint a bank login link from the stored key. No user input."""
+        data = self.config_entry.data
+        private_key = data.get(CONF_PRIVATE_KEY)
+        app_id = data.get(CONF_APP_ID)
+        aspsp_name = data.get(CONF_ASPSP_NAME)
+        country = data.get(CONF_ASPSP_COUNTRY)
+        if not (
+            isinstance(private_key, str)
+            and private_key.strip()
+            and isinstance(app_id, str)
+            and app_id.strip()
+            and isinstance(aspsp_name, str)
+            and aspsp_name.strip()
+            and isinstance(country, str)
+            and country.strip()
+        ):
+            return None
+        psu_type = data.get(CONF_PSU_TYPE)
+        if not isinstance(psu_type, str) or not psu_type:
+            psu_type = PSU_PERSONAL
+        try:
+            jwt = mint_jwt(private_key, app_id)
+        except Exception as err:
+            _LOGGER.debug("Could not mint a JWT for the reauth link: %s", err)
+            return None
+        client = EnableBankingClient.for_config_flow(async_get_clientsession(self.hass), jwt)
+        try:
+            return await client.async_start_auth(aspsp_name, country, psu_type)
+        except EnableBankingError as err:
+            _LOGGER.warning("Could not create a bank re-authorisation link: %s", err)
+            return None
 
 
 # ---------------------------------------------------------------------- #
