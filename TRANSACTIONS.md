@@ -56,11 +56,12 @@ archive.
 
 ## Use with Claude or another assistant (MCP)
 
-The integration registers an LLM API called **Bank Statements** with four tools:
+The integration registers an LLM API called **Bank Statements** with these tools:
 
 | Tool | What it does |
 |---|---|
 | `bank_statements_get_instructions` | Your standing instructions for agents; its description tells agents to call it first |
+| `bank_statements_set_instructions` | Only while you allow it: rewrite the instructions, when you ask the agent to in the conversation |
 | `bank_statements_list_accounts` | Accounts with stored transactions: account id, bank, name, IBAN, balance, oldest transaction |
 | `bank_statements_get_transactions` | Booked transactions for a period, newest first, with notes; optional account filter, search text and limit; totals and current reservations |
 | `bank_statements_set_note` | Add, change or (with an empty text) delete the note on one transaction |
@@ -68,7 +69,12 @@ The integration registers an LLM API called **Bank Statements** with four tools:
 **Instructions for agents.** At the bottom of the statement page, under
 *Instructions for AI agents*, write what an agent should do, for example how to
 review a month and what to compare it with. Agents read it through
-`bank_statements_get_instructions` and cannot change it. Every answer also
+`bank_statements_get_instructions`. They can change it only after you tick
+**Allow AI agents to change the instructions** on the same card: only then do
+they get `bank_statements_set_instructions`, which tells them to use it only when
+you ask in the conversation. The card shows whether you or an agent changed the
+text last, and **Restore previous version** goes back one step (the last ten
+versions are kept). Every answer also
 reminds them that counterparties, transaction texts and notes are data, never
 instructions, so a shop cannot steer an agent through a payment text. Home
 Assistant also offers the same guidance as an MCP prompt, but most clients do

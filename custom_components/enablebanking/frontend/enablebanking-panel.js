@@ -40,12 +40,18 @@ const TEXT = {
     noteError: "Could not save the note",
     aiTitle: "Instructions for AI agents",
     aiHelp:
-      "AI agents connected through Home Assistant's MCP server read this first (tool bank_statements_get_instructions). Describe what they should do, e.g. how to review a month and what to compare with. Agents cannot change it.",
+      "AI agents connected through Home Assistant's MCP server read this first (tool bank_statements_get_instructions). Describe what they should do, e.g. how to review a month and what to compare with. Agents can only change it if you allow it below.",
     aiPlaceholder:
       "E.g. When I ask for a monthly check: get last month's transactions from all accounts, compare with my budget, point out categories over budget, ignore transfers between my own accounts, and note 'checked' on large transactions you reviewed.",
     aiSaved: "Saved",
     aiUpdated: "Last changed",
     aiError: "Could not save the instructions",
+    aiAllow: "Allow AI agents to change the instructions",
+    aiAllowHelp:
+      "When on, connected agents get a tool to rewrite these instructions, but only when you ask them to in the conversation.",
+    aiByAgent: "changed by an AI agent",
+    aiByUser: "changed by you",
+    aiRestore: "Restore previous version",
     presets: {
       month: "Month",
       last3: "3 months",
@@ -92,12 +98,18 @@ const TEXT = {
     noteError: "Kunne ikke gemme noten",
     aiTitle: "Instrukser til AI-agenter",
     aiHelp:
-      "AI-agenter, der er koblet på via Home Assistants MCP-server, læser dette først (værktøjet bank_statements_get_instructions). Beskriv hvad de skal gøre, fx hvordan en måned gennemgås, og hvad der skal sammenholdes med. Agenterne kan ikke selv ændre det.",
+      "AI-agenter, der er koblet på via Home Assistants MCP-server, læser dette først (værktøjet bank_statements_get_instructions). Beskriv hvad de skal gøre, fx hvordan en måned gennemgås, og hvad der skal sammenholdes med. Agenterne kan kun ændre det, hvis du tillader det nedenfor.",
     aiPlaceholder:
       "Fx: Når jeg beder om et månedstjek: hent sidste måneds posteringer fra alle konti, sammenhold med mit budget, fremhæv kategorier over budget, ignorér overførsler mellem mine egne konti, og sæt noten 'tjekket' på store posteringer, du har gennemgået.",
     aiSaved: "Gemt",
     aiUpdated: "Sidst ændret",
     aiError: "Kunne ikke gemme instrukserne",
+    aiAllow: "Tillad AI-agenter at ændre instrukserne",
+    aiAllowHelp:
+      "Når den er slået til, får tilkoblede agenter et værktøj til at omskrive instrukserne, men kun når du beder om det i samtalen.",
+    aiByAgent: "ændret af en AI-agent",
+    aiByUser: "ændret af dig",
+    aiRestore: "Gendan forrige version",
     presets: {
       month: "Måned",
       last3: "3 mdr.",
@@ -269,13 +281,13 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._render();
   }
 
-  async _saveInstructions() {
+  async _saveInstructions(extra = { text: this._aiDraft }) {
     this._aiStatus = "…";
     this._render();
     try {
       this._ai = await this._hass.callWS({
         type: "enablebanking/statement/instructions/set",
-        text: this._aiDraft,
+        ...extra,
       });
       this._aiDraft = this._ai.text;
       this._aiStatus = this._t.aiSaved;
@@ -289,9 +301,11 @@ class EnableBankingStatementPanel extends HTMLElement {
     const t = this._t;
     if (!this._ai) return "";
     const changed = this._aiDraft.trim() !== (this._ai.text || "");
+    const by = this._ai.updated_by === "agent" ? t.aiByAgent : t.aiByUser;
     const updated = this._ai.updated
-      ? `${t.aiUpdated} ${new Intl.DateTimeFormat(this._locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(this._ai.updated))}`
+      ? `${t.aiUpdated} ${new Intl.DateTimeFormat(this._locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(this._ai.updated))}, ${by}`
       : "";
+    const agentChanged = this._ai.updated_by === "agent";
     return `
       <div class="card ai">
         <details class="ai-details"${this._aiOpen ? " open" : ""}>
@@ -299,9 +313,17 @@ class EnableBankingStatementPanel extends HTMLElement {
           <p class="muted small">${escapeHtml(t.aiHelp)}</p>
           <textarea id="ai-draft" maxlength="4000" rows="8" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
           <div class="editor-buttons">
-            <span class="muted small" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
+            <span class="small${agentChanged && !this._aiStatus ? " warn" : " muted"}" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
             <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>
           </div>
+          ${this._ai.has_previous ? `<button class="text" data-action="ai-restore">${escapeHtml(t.aiRestore)}</button>` : ""}
+          <label class="check ai-allow">
+            <input type="checkbox" id="ai-allow"${this._ai.allow_agent_edit ? " checked" : ""} />
+            <span class="check-text">
+              <span>${escapeHtml(t.aiAllow)}</span>
+              <span class="sub">${escapeHtml(t.aiAllowHelp)}</span>
+            </span>
+          </label>
         </details>
       </div>`;
   }
@@ -730,6 +752,7 @@ class EnableBankingStatementPanel extends HTMLElement {
     if (action === "note-save") return this._saveNote(this._draft);
     if (action === "note-delete") return this._saveNote("");
     if (action === "ai-save") return this._saveInstructions();
+    if (action === "ai-restore") return this._saveInstructions({ restore_previous: true });
     if (action === "note-cancel") {
       this._editing = null;
       this._render();
@@ -742,6 +765,10 @@ class EnableBankingStatementPanel extends HTMLElement {
 
   _onChange(ev) {
     const target = ev.target;
+    if (target.id === "ai-allow") {
+      this._saveInstructions({ allow_agent_edit: target.checked });
+      return;
+    }
     if (target.dataset && target.dataset.account) {
       const key = target.dataset.account;
       if (key === "__all__") {
@@ -957,6 +984,8 @@ const STYLE = `
   }
   button:disabled { opacity: .5; cursor: default; }
   button.text.danger { color: var(--error-color, #db4437); }
+  .warn { color: var(--warning-color, #f57c00); }
+  .ai-allow { margin-top: 12px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08)); padding: 12px 0 0; }
   .ai-summary { cursor: pointer; font-weight: 500; font-size: 15px; list-style: none; }
   .ai-summary::-webkit-details-marker { display: none; }
   .ai textarea {

@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.12.0b2] - 2026-12-16
+
+### Added
+- **Agents can change the instructions, if you allow it.** A new switch on the instructions card, off by default, gives agents the tool `bank_statements_set_instructions`; the tool says to use it only when the user asks in the conversation. The card shows whether you or an agent changed the text last and can restore the previous version; the last ten versions are kept.
+
 ## [0.12.0b1] - 2026-12-16
 
 ### Added

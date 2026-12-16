@@ -406,30 +406,37 @@ async def ws_note(hass: HomeAssistant, connection: ActiveConnection, msg: dict[s
 async def ws_get_instructions(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """The user's standing instructions for AI agents."""
+    """The user's standing instructions for AI agents, and who changed them last."""
     instructions = await async_get_instructions(hass)
-    connection.send_result(msg["id"], {"text": instructions.text, "updated": instructions.updated})
+    connection.send_result(msg["id"], instructions.as_dict())
 
 
 @require_admin
 @websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/statement/instructions/set",
-        vol.Required("text"): str,
+        vol.Optional("text"): str,
+        vol.Optional("allow_agent_edit"): bool,
+        vol.Optional("restore_previous"): bool,
     }
 )
 @async_response
 async def ws_set_instructions(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Save the standing instructions (empty clears them). Only from the UI, never by an agent."""
+    """Save the text, switch agent editing on or off, or go back one version."""
     instructions = await async_get_instructions(hass)
     try:
-        await instructions.async_set(msg["text"])
+        if "allow_agent_edit" in msg:
+            await instructions.async_set_allow_agent_edit(msg["allow_agent_edit"])
+        if msg.get("restore_previous"):
+            await instructions.async_restore_previous()
+        elif "text" in msg:
+            await instructions.async_set(msg["text"])
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_format", str(err))
         return
     except OSError:
         connection.send_error(msg["id"], "home_assistant_error", "Could not save")
         return
-    connection.send_result(msg["id"], {"text": instructions.text, "updated": instructions.updated})
+    connection.send_result(msg["id"], instructions.as_dict())
