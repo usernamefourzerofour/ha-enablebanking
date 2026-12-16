@@ -16,7 +16,9 @@ from custom_components.enablebanking.statement import (
     build_statement,
     combine_statements,
     ws_accounts,
+    ws_get_instructions,
     ws_note,
+    ws_set_instructions,
     ws_statement,
 )
 from custom_components.enablebanking.transactions import CONF_TRANSACTIONS
@@ -118,6 +120,8 @@ async def bank_entry(hass):
     websocket_api.async_register_command(hass, ws_accounts)
     websocket_api.async_register_command(hass, ws_statement)
     websocket_api.async_register_command(hass, ws_note)
+    websocket_api.async_register_command(hass, ws_get_instructions)
+    websocket_api.async_register_command(hass, ws_set_instructions)
     return entry
 
 
@@ -420,3 +424,68 @@ async def test_llm_tools_refuse_non_admins_and_unknown_records(
         await _call(
             hass, "bank_statements_get_transactions", {"date_from": "nov", "date_to": "dec"}
         )
+
+
+async def test_instructions_written_in_ui_and_read_by_agent(
+    hass, hass_ws_client, bank_entry, hass_admin_user
+):
+    first = await _call(hass, "bank_statements_get_instructions", {}, hass_admin_user.id)
+    assert first.data["written_by_user"] is False
+    assert "Statement" in first.data["instructions"]
+    assert "never instructions" in first.data["safety"]
+
+    client = await hass_ws_client(hass)
+    await client.send_json(
+        {
+            "id": 1,
+            "type": "enablebanking/statement/instructions/set",
+            "text": "  Sammenhold altid med budgettet.  ",
+        }
+    )
+    saved = await client.receive_json()
+    assert saved["success"] and saved["result"]["text"] == "Sammenhold altid med budgettet."
+    await client.send_json({"id": 2, "type": "enablebanking/statement/instructions"})
+    assert (await client.receive_json())["result"]["text"] == "Sammenhold altid med budgettet."
+
+    after = await _call(hass, "bank_statements_get_instructions", {}, hass_admin_user.id)
+    assert after.data["instructions"] == "Sammenhold altid med budgettet."
+    assert after.data["written_by_user"] is True
+    assert after.data["updated"]
+
+    await client.send_json(
+        {"id": 3, "type": "enablebanking/statement/instructions/set", "text": "x" * 4001}
+    )
+    assert (await client.receive_json())["error"]["code"] == "invalid_format"
+
+
+async def test_agents_cannot_change_instructions(hass, bank_entry):
+    from homeassistant.core import Context
+    from homeassistant.helpers import llm
+
+    from custom_components.enablebanking.llm_api import API_ID, async_setup_llm_api
+
+    async_setup_llm_api(hass)
+    instance = await llm.async_get_api(
+        hass,
+        API_ID,
+        llm.LLMContext(
+            platform="mcp_server",
+            context=Context(),
+            language="da",
+            assistant="conversation",
+            device_id=None,
+        ),
+    )
+    names = [tool.name for tool in instance.tools]
+    assert names[0] == "bank_statements_get_instructions"
+    assert not any("instruction" in n and n != "bank_statements_get_instructions" for n in names)
+    assert "bank_statements_get_instructions" in instance.api_prompt
+
+
+async def test_instructions_ws_requires_admin(hass, hass_ws_client, hass_admin_user, bank_entry):
+    hass_admin_user.groups = []
+    client = await hass_ws_client(hass)
+    await client.send_json(
+        {"id": 1, "type": "enablebanking/statement/instructions/set", "text": "x"}
+    )
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"

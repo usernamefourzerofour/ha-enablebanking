@@ -38,6 +38,14 @@ const TEXT = {
     remove: "Delete note",
     addNote: "Tap a transaction to add a note.",
     noteError: "Could not save the note",
+    aiTitle: "Instructions for AI agents",
+    aiHelp:
+      "AI agents connected through Home Assistant's MCP server read this first (tool bank_statements_get_instructions). Describe what they should do, e.g. how to review a month and what to compare with. Agents cannot change it.",
+    aiPlaceholder:
+      "E.g. When I ask for a monthly check: get last month's transactions from all accounts, compare with my budget, point out categories over budget, ignore transfers between my own accounts, and note 'checked' on large transactions you reviewed.",
+    aiSaved: "Saved",
+    aiUpdated: "Last changed",
+    aiError: "Could not save the instructions",
     presets: {
       month: "Month",
       last3: "3 months",
@@ -82,6 +90,14 @@ const TEXT = {
     remove: "Slet note",
     addNote: "Tryk på en postering for at tilføje en note.",
     noteError: "Kunne ikke gemme noten",
+    aiTitle: "Instrukser til AI-agenter",
+    aiHelp:
+      "AI-agenter, der er koblet på via Home Assistants MCP-server, læser dette først (værktøjet bank_statements_get_instructions). Beskriv hvad de skal gøre, fx hvordan en måned gennemgås, og hvad der skal sammenholdes med. Agenterne kan ikke selv ændre det.",
+    aiPlaceholder:
+      "Fx: Når jeg beder om et månedstjek: hent sidste måneds posteringer fra alle konti, sammenhold med mit budget, fremhæv kategorier over budget, ignorér overførsler mellem mine egne konti, og sæt noten 'tjekket' på store posteringer, du har gennemgået.",
+    aiSaved: "Gemt",
+    aiUpdated: "Sidst ændret",
+    aiError: "Kunne ikke gemme instrukserne",
     presets: {
       month: "Måned",
       last3: "3 mdr.",
@@ -138,6 +154,10 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._editing = null;
     this._draft = "";
     this._saving = false;
+    this._ai = null; // { text, updated }
+    this._aiDraft = "";
+    this._aiOpen = false;
+    this._aiStatus = "";
   }
 
   set hass(hass) {
@@ -238,7 +258,56 @@ class EnableBankingStatementPanel extends HTMLElement {
     else this._render();
   }
 
+  async _loadInstructions() {
+    try {
+      this._ai = await this._hass.callWS({ type: "enablebanking/statement/instructions" });
+      this._aiDraft = this._ai.text || "";
+      this._aiOpen = !this._ai.text ? false : this._aiOpen;
+    } catch (_err) {
+      this._ai = null; // an older backend: hide the card
+    }
+    this._render();
+  }
+
+  async _saveInstructions() {
+    this._aiStatus = "…";
+    this._render();
+    try {
+      this._ai = await this._hass.callWS({
+        type: "enablebanking/statement/instructions/set",
+        text: this._aiDraft,
+      });
+      this._aiDraft = this._ai.text;
+      this._aiStatus = this._t.aiSaved;
+    } catch (err) {
+      this._aiStatus = `${this._t.aiError}: ${err.message || err}`;
+    }
+    this._render();
+  }
+
+  _instructionsHtml() {
+    const t = this._t;
+    if (!this._ai) return "";
+    const changed = this._aiDraft.trim() !== (this._ai.text || "");
+    const updated = this._ai.updated
+      ? `${t.aiUpdated} ${new Intl.DateTimeFormat(this._locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(this._ai.updated))}`
+      : "";
+    return `
+      <div class="card ai">
+        <details class="ai-details"${this._aiOpen ? " open" : ""}>
+          <summary class="ai-summary">🤖 ${escapeHtml(t.aiTitle)}</summary>
+          <p class="muted small">${escapeHtml(t.aiHelp)}</p>
+          <textarea id="ai-draft" maxlength="4000" rows="8" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
+          <div class="editor-buttons">
+            <span class="muted small" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
+            <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>
+          </div>
+        </details>
+      </div>`;
+  }
+
   async _loadAccounts() {
+    this._loadInstructions();
     try {
       const result = await this._hass.callWS({ type: "enablebanking/statement/accounts" });
       this._accounts = result.accounts;
@@ -390,7 +459,7 @@ class EnableBankingStatementPanel extends HTMLElement {
     const chosen = this._chosen;
     return `${this._accountsHtml(chosen)}${error}${
       chosen.length ? this._statementHtml(chosen) : `<div class="card muted">${escapeHtml(t.noneSelected)}</div>`
-    }`;
+    }${this._instructionsHtml()}`;
   }
 
   _accountsHtml(chosen) {
@@ -639,9 +708,10 @@ class EnableBankingStatementPanel extends HTMLElement {
   _onClick(ev) {
     const summary = ev.target.closest("summary");
     if (summary) {
-      // Track the picker state ourselves; re-rendering would otherwise close it.
+      // Track open/closed ourselves; re-rendering would otherwise reset it.
       ev.preventDefault();
-      this._pickerOpen = !this._pickerOpen;
+      if (summary.classList.contains("ai-summary")) this._aiOpen = !this._aiOpen;
+      else this._pickerOpen = !this._pickerOpen;
       this._render();
       return;
     }
@@ -659,6 +729,7 @@ class EnableBankingStatementPanel extends HTMLElement {
     const action = button.dataset.action;
     if (action === "note-save") return this._saveNote(this._draft);
     if (action === "note-delete") return this._saveNote("");
+    if (action === "ai-save") return this._saveInstructions();
     if (action === "note-cancel") {
       this._editing = null;
       this._render();
@@ -697,6 +768,13 @@ class EnableBankingStatementPanel extends HTMLElement {
   }
 
   _onInput(ev) {
+    if (ev.target.id === "ai-draft") {
+      // No re-render while typing; just enable the save button and clear the status.
+      this._aiDraft = ev.target.value;
+      const button = this.shadowRoot.querySelector('button[data-action="ai-save"]');
+      if (button) button.disabled = this._aiDraft.trim() === (this._ai?.text || "");
+      return;
+    }
     if (ev.target.id === "note-draft") {
       this._draft = ev.target.value; // no re-render: keep the cursor where it is
       return;
@@ -879,6 +957,15 @@ const STYLE = `
   }
   button:disabled { opacity: .5; cursor: default; }
   button.text.danger { color: var(--error-color, #db4437); }
+  .ai-summary { cursor: pointer; font-weight: 500; font-size: 15px; list-style: none; }
+  .ai-summary::-webkit-details-marker { display: none; }
+  .ai textarea {
+    display: block; width: 100%; min-height: 160px; resize: vertical;
+    font: inherit; font-size: 16px; padding: 10px 12px;
+    color: var(--primary-text-color);
+    background: var(--secondary-background-color, #f2f2f2);
+    border: 1px solid var(--divider-color, rgba(0,0,0,.2)); border-radius: 10px;
+  }
   .day + .row, .list-title + .row { border-top: none; }
   .row.pending { opacity: .8; }
   .desc { min-width: 0; }

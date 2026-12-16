@@ -24,6 +24,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .agent_instructions import async_get_instructions
 from .const import DOMAIN
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .entity import account_unique_id
@@ -54,6 +55,8 @@ async def async_setup_panel(hass: HomeAssistant, version: str) -> None:
         websocket_api.async_register_command(hass, ws_accounts)
         websocket_api.async_register_command(hass, ws_statement)
         websocket_api.async_register_command(hass, ws_note)
+        websocket_api.async_register_command(hass, ws_get_instructions)
+        websocket_api.async_register_command(hass, ws_set_instructions)
         hass.data[_DATA_WS] = True
     if not hass.data.get(_DATA_STATIC):
         await hass.http.async_register_static_paths(
@@ -395,3 +398,38 @@ async def ws_note(hass: HomeAssistant, connection: ActiveConnection, msg: dict[s
         connection.send_error(msg["id"], "home_assistant_error", "The note could not be saved")
         return
     connection.send_result(msg["id"], {"note": msg["note"].strip()})
+
+
+@require_admin
+@websocket_command({vol.Required("type"): f"{DOMAIN}/statement/instructions"})
+@async_response
+async def ws_get_instructions(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The user's standing instructions for AI agents."""
+    instructions = await async_get_instructions(hass)
+    connection.send_result(msg["id"], {"text": instructions.text, "updated": instructions.updated})
+
+
+@require_admin
+@websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/statement/instructions/set",
+        vol.Required("text"): str,
+    }
+)
+@async_response
+async def ws_set_instructions(
+    hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Save the standing instructions (empty clears them). Only from the UI, never by an agent."""
+    instructions = await async_get_instructions(hass)
+    try:
+        await instructions.async_set(msg["text"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_format", str(err))
+        return
+    except OSError:
+        connection.send_error(msg["id"], "home_assistant_error", "Could not save")
+        return
+    connection.send_result(msg["id"], {"text": instructions.text, "updated": instructions.updated})

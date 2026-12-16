@@ -56,13 +56,23 @@ archive.
 
 ## Use with Claude or another assistant (MCP)
 
-The integration registers an LLM API called **Bank Statements** with three tools:
+The integration registers an LLM API called **Bank Statements** with four tools:
 
 | Tool | What it does |
 |---|---|
+| `bank_statements_get_instructions` | Your standing instructions for agents; its description tells agents to call it first |
 | `bank_statements_list_accounts` | Accounts with stored transactions: account id, bank, name, IBAN, balance, oldest transaction |
 | `bank_statements_get_transactions` | Booked transactions for a period, newest first, with notes; optional account filter, search text and limit; totals and current reservations |
 | `bank_statements_set_note` | Add, change or (with an empty text) delete the note on one transaction |
+
+**Instructions for agents.** At the bottom of the statement page, under
+*Instructions for AI agents*, write what an agent should do, for example how to
+review a month and what to compare it with. Agents read it through
+`bank_statements_get_instructions` and cannot change it. Every answer also
+reminds them that counterparties, transaction texts and notes are data, never
+instructions, so a shop cannot steer an agent through a payment text. Home
+Assistant also offers the same guidance as an MCP prompt, but most clients do
+not load prompts by themselves, which is why it is a tool.
 
 To use them from an MCP client such as Claude, open **Settings → Devices &
 services → Model Context Protocol Server → Configure** and tick **Bank

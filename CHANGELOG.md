@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.12.0b1] - 2026-12-16
+
+### Added
+- **Standing instructions for AI agents.** Write them under *Instructions for AI agents* at the bottom of the statement page. The new tool `bank_statements_get_instructions` hands them to agents and tells them to call it first; agents cannot change them. All Bank Statements tool output is framed so that counterparties, transaction texts and notes count as data, never instructions. Admin-only websocket commands `enablebanking/statement/instructions` and `enablebanking/statement/instructions/set`; stored in `.storage/enablebanking.agent_instructions`.
+
 ## [0.11.0b3] - 2026-12-13
 
 ### Added
