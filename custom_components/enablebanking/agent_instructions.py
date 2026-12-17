@@ -21,7 +21,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 
 INSTRUCTIONS_KEY = f"{DOMAIN}.agent_instructions"
-MAX_INSTRUCTIONS_LENGTH = 4000
+MAX_INSTRUCTIONS_LENGTH = 10000
 MAX_HISTORY = 10
 BY_USER = "user"
 BY_AGENT = "agent"

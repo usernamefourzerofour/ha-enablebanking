@@ -453,7 +453,7 @@ async def test_instructions_written_in_ui_and_read_by_agent(
     assert after.data["updated"]
 
     await client.send_json(
-        {"id": 3, "type": "enablebanking/statement/instructions/set", "text": "x" * 4001}
+        {"id": 3, "type": "enablebanking/statement/instructions/set", "text": "x" * 10001}
     )
     assert (await client.receive_json())["error"]["code"] == "invalid_format"
 

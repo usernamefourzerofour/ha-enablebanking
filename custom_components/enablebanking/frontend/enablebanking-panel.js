@@ -311,7 +311,7 @@ class EnableBankingStatementPanel extends HTMLElement {
         <details class="ai-details"${this._aiOpen ? " open" : ""}>
           <summary class="ai-summary">🤖 ${escapeHtml(t.aiTitle)}</summary>
           <p class="muted small">${escapeHtml(t.aiHelp)}</p>
-          <textarea id="ai-draft" maxlength="4000" rows="8" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
+          <textarea id="ai-draft" maxlength="10000" rows="8" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
           <div class="editor-buttons">
             <span class="small${agentChanged && !this._aiStatus ? " warn" : " muted"}" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
             <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>

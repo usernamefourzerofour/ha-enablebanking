@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.12.0b3] - 2026-12-17
+
+### Changed
+- **Instructions for AI agents can be up to 10,000 characters** (was 4,000).
+
 ## [0.12.0b2] - 2026-12-16
 
 ### Added
