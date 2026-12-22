@@ -1,19 +1,20 @@
 {
   "domain": "enablebanking",
   "name": "Bank Statements",
-  "codeowners": [
-    "@usernamefourzerofour"
-  ],
-  "config_flow": true,
-  "dependencies": [
+  "after_dependencies": [
     "frontend",
     "http",
     "panel_custom",
     "websocket_api"
   ],
+  "codeowners": [
+    "@usernamefourzerofour"
+  ],
+  "config_flow": true,
+  "dependencies": [],
   "documentation": "https://github.com/usernamefourzerofour/ha-enablebanking",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/usernamefourzerofour/ha-enablebanking/issues",
   "requirements": [],
-  "version": "0.12.0b3"
+  "version": "0.13.0b1"
 }

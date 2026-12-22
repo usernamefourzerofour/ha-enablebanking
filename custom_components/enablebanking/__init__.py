@@ -130,6 +130,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry
 async def async_unload_entry(hass: HomeAssistant, entry: EnableBankingConfigEntry) -> bool:
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        entry.runtime_data.delete_issues()
         del entry.runtime_data
         if not any(
             getattr(other, "runtime_data", None) is not None

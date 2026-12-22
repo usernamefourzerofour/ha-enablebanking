@@ -52,7 +52,7 @@ from custom_components.enablebanking.errors import (
     EnableBankingAuthenticationError,
     EnableBankingSessionError,
 )
-from custom_components.enablebanking.models import AccountBalance
+from custom_components.enablebanking.models import AccountBalance, BalancesResult
 from custom_components.enablebanking.repairs import ConsentRepairFlow
 from custom_components.enablebanking.sensor import EnableBankingConsentSensor
 
@@ -361,7 +361,7 @@ async def test_successful_poll_clears_the_notice(hass, bank_patches):
     )
     with patch.object(type(entry), "async_start_reauth"):
         await coordinator._async_update_data()
-    coordinator.client.async_get_all_balances = AsyncMock(return_value=({}, set()))
+    coordinator.client.async_get_all_balances = AsyncMock(return_value=BalancesResult())
     with patch.object(coordinator, "_save_cache", new_callable=AsyncMock):
         await coordinator._async_update_data()
     assert f"enablebanking_reauth_{entry.entry_id}" not in _notes(hass)
@@ -374,7 +374,7 @@ async def test_expiring_consent_raises_a_repair(hass):
     soon = (datetime.now(UTC) + timedelta(days=10)).isoformat()
     entry = _entry(hass, **{CONF_CONSENT_EXPIRES_AT: soon})
     coordinator = _coordinator(hass, entry)
-    coordinator.client.async_get_all_balances = AsyncMock(return_value=({}, set()))
+    coordinator.client.async_get_all_balances = AsyncMock(return_value=BalancesResult())
     with patch.object(coordinator, "_save_cache", new_callable=AsyncMock):
         await coordinator._async_update_data()
     issue = ir.async_get(hass).async_get_issue(DOMAIN, f"consent_{entry.entry_id}")

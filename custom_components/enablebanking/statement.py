@@ -51,6 +51,10 @@ _AVAILABLE_TYPES = frozenset({"ITAV", "CLAV", "OPAV", "FWAV", "XPCD"})
 
 async def async_setup_panel(hass: HomeAssistant, version: str) -> None:
     """Register the static file, the websocket commands and the sidebar panel once."""
+    # frontend & co. are after_dependencies: without the frontend (tests, minimal
+    # installs) there is no panel to show, but the bank itself still works.
+    if "frontend" not in hass.config.components or hass.http is None:
+        return
     if not hass.data.get(_DATA_WS):
         websocket_api.async_register_command(hass, ws_accounts)
         websocket_api.async_register_command(hass, ws_statement)

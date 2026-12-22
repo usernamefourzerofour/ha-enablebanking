@@ -14,6 +14,7 @@ from custom_components.enablebanking import async_remove_entry, async_unload_ent
 from custom_components.enablebanking.config_flow import EnableBankingConfigFlow
 from custom_components.enablebanking.coordinator import EnableBankingCoordinator
 from custom_components.enablebanking.errors import EnableBankingAuthenticationError
+from custom_components.enablebanking.models import BalancesResult
 from custom_components.enablebanking.transaction_services import async_register_transaction_services
 from custom_components.enablebanking.transactions import (
     CONF_HISTORY_DAYS,
@@ -173,7 +174,7 @@ async def test_options_exposes_opt_in(hass, bank_entry):
 
 async def test_coordinator_opt_out_and_transaction_auth_failure(hass, bank_entry):
     coordinator = bank_entry.runtime_data
-    coordinator.client.async_get_all_balances = AsyncMock(return_value=({}, set()))
+    coordinator.client.async_get_all_balances = AsyncMock(return_value=BalancesResult())
     with (
         patch.object(coordinator, "_save_cache", new_callable=AsyncMock),
         patch.object(coordinator.transactions, "async_sync", new_callable=AsyncMock) as sync,

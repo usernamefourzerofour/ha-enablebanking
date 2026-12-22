@@ -248,6 +248,7 @@ async def test_ws_requires_admin(hass, hass_ws_client, hass_admin_user, bank_ent
 async def test_panel_registered_once_and_removed(hass):
     hass.http = MagicMock()
     hass.http.async_register_static_paths = AsyncMock()
+    hass.config.components.add("frontend")
     with patch(
         "custom_components.enablebanking.statement.panel_custom.async_register_panel",
         new_callable=AsyncMock,

@@ -63,8 +63,28 @@ jobs:
       - name: mypy
         run: uv run mypy
 
-      - name: Transaction and Home Assistant tests
-        run: uv run pytest -q
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Same pin and cache setting as the lint job.
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          enable-cache: false
+      - name: Install dev dependencies
+        run: uv sync --extra dev
+      # Home Assistant pins habluetooth in its own constraints file, not in its package
+      # metadata, so "uv sync" takes the newest one. The pytest plugin patches functions
+      # by name in the pinned version and fails on any other. Reading the pin from the
+      # installed Home Assistant keeps this right when that is updated.
+      - name: Match Home Assistant's habluetooth
+        run: >-
+          uv pip install habluetooth --constraint
+          "$(uv run --no-sync python -c 'import homeassistant, pathlib;
+          print(pathlib.Path(homeassistant.__file__).with_name("package_constraints.txt"))')"
+      # --no-sync, or uv puts the newest habluetooth back.
+      - name: pytest
+        run: uv run --no-sync pytest
 
   release-gate:
     # Tag pushes only. Without this check a tag can advertise one version while the
@@ -73,7 +93,7 @@ jobs:
     # shipping the mismatch.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
-    needs: [validate-hacs, validate-hassfest, lint]
+    needs: [validate-hacs, validate-hassfest, lint, test]
     steps:
       - uses: actions/checkout@v7
       - name: Tag must match manifest version

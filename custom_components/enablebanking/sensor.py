@@ -285,7 +285,14 @@ class EnableBankingBalanceSensor(EnableBankingEntity, SensorEntity):
         attrs["last_polled_at"] = (
             account.last_polled_at.isoformat() if account.last_polled_at else None
         )
-        attrs["last_error"] = self.coordinator.last_error
+        # Same moment as last_polled_at, which only moves on success; that name
+        # is kept for existing templates.
+        attrs["last_success_at"] = attrs["last_polled_at"]
+        # Per account (upstream 0.8.0); a bank-wide problem such as an expired
+        # consent still shows when this account has no error of its own.
+        attrs["last_error"] = (
+            self.coordinator.account_error(self._stable_id) or self.coordinator.last_error
+        )
         attrs["account_id"] = self._stable_id
         attrs.update(self.coordinator.transactions.status(self._stable_id))
         attrs["stale"] = poll_is_stale(account.last_polled_at, utcnow())
