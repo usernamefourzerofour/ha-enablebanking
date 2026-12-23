@@ -576,3 +576,36 @@ async def test_instruction_history_is_capped_and_survives_reload(hass):
     await reloaded.async_load()
     assert reloaded.text == "v14" and len(reloaded.history) == 10
     assert reloaded.allow_agent_edit is False
+
+
+async def test_llm_tools_allow_chosen_users(hass, bank_entry, hass_ws_client, hass_read_only_user):
+    """A user chosen on the page can use the tools; others and the page stay admin-only."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.enablebanking.statement import ws_set_instructions
+
+    websocket_api.async_register_command(hass, ws_set_instructions)
+    client = await hass_ws_client(hass)
+    user_id = hass_read_only_user.id
+
+    async def choose(users):
+        await client.send_json_auto_id(
+            {
+                "type": "enablebanking/statement/instructions/set",
+                "users": users,
+                "allow_agent_edit": True,
+            }
+        )
+        return (await client.receive_json())["result"]
+
+    state = await choose([user_id])
+    assert state["users"] == [user_id]
+    assert user_id in [option["id"] for option in state["user_options"]]
+    await _call(hass, "bank_statements_list_accounts", {}, user_id)
+    await _call(hass, "bank_statements_set_instructions", {"text": "Be brief."}, user_id)
+    read = await _call(hass, "bank_statements_get_instructions", {}, user_id)
+    assert read.data["instructions"] == "Be brief."
+
+    await choose([])
+    with pytest.raises(HomeAssistantError, match="administrator"):
+        await _call(hass, "bank_statements_list_accounts", {}, user_id)

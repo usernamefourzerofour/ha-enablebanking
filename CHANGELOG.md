@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.13.0b2] - 2026-12-23
+
+### Added
+- Choose which users besides administrators may use the MCP tools, under **Instructions for AI agents** on the Statement page. No one is chosen by default. The page and the actions still require an administrator.
+
 ## [0.13.0b1] - 2026-12-22
 
 Merges upstream Enable Banking 0.8.0 (see its entry below): errors and a repair issue per account, `last_success_at`, masked account names and quieter logs.

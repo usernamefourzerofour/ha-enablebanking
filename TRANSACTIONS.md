@@ -83,8 +83,9 @@ not load prompts by themselves, which is why it is a tool.
 To use them from an MCP client such as Claude, open **Settings → Devices &
 services → Model Context Protocol Server → Configure** and tick **Bank
 Statements** (or expose all LLM APIs). The tools read the local archive only, so
-they never call the bank, and like the statement page they refuse users who are
-not administrators.
+they never call the bank. They answer administrators, and the other users you
+choose under **Instructions for AI agents** on the Statement page (no one by
+default).
 
 ## Read records in an automation or Developer tools → Actions
 

@@ -3,7 +3,7 @@
 This integration extends the upstream Enable Banking component with opt-in local transaction history. Read [TRANSACTIONS.md](TRANSACTIONS.md) for the archive, retention and admin actions.
 
 - Integration code lives in `custom_components/enablebanking/`. Start with `transactions.py` and `transaction_services.py` for archive and export behavior, and `tests/` for examples.
-- Preserve compatibility with existing config entries and archives. Keep transaction export and retrieval admin-only. Use synthetic credentials and transaction data in tests and examples.
+- Preserve compatibility with existing config entries and archives. Keep transaction export and retrieval admin-only; the MCP tools also accept users chosen on the Statement page (`AgentInstructions.may_use`). Use synthetic credentials and transaction data in tests and examples.
 
 Use Python 3.14.2 or newer. From the repository root, run the same checks as CI:
 

@@ -64,13 +64,15 @@ NO_INSTRUCTIONS = (
 
 
 async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> None:
-    """Transactions are private: only administrators, as on the statement page."""
+    """Transactions are private: only administrators and the users chosen on the page."""
     user_id = llm_context.context.user_id if llm_context.context else None
     if user_id is None:
         return  # Home Assistant itself (automations, scripts)
     user = await hass.auth.async_get_user(user_id)
-    if user is None or not user.is_admin:
-        raise HomeAssistantError("Bank Statements tools require an administrator")
+    if not (await async_get_instructions(hass)).may_use(user):
+        raise HomeAssistantError(
+            "Bank Statements tools require an administrator, or a user chosen on the Statement page"
+        )
 
 
 def _accounts(hass: HomeAssistant) -> list[dict[str, Any]]:
