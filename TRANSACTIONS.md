@@ -66,7 +66,7 @@ The integration registers an LLM API called **Bank Statements** with these tools
 | `bank_statements_get_transactions` | Booked transactions for a period, newest first, with notes; optional account filter, search text and limit; totals and current reservations |
 | `bank_statements_set_note` | Add, change or (with an empty text) delete the note on one transaction |
 
-**Instructions for agents.** At the bottom of the statement page, under
+**Instructions for agents.** On the **🤖 AI** tab of the statement page, under
 *Instructions for AI agents*, write what an agent should do, for example how to
 review a month and what to compare it with. Agents read it through
 `bank_statements_get_instructions`. They can change it only after you tick
@@ -84,7 +84,7 @@ To use them from an MCP client such as Claude, open **Settings → Devices &
 services → Model Context Protocol Server → Configure** and tick **Bank
 Statements** (or expose all LLM APIs). The tools read the local archive only, so
 they never call the bank. They answer administrators, and the other users you
-choose under **Instructions for AI agents** on the Statement page (no one by
+choose under **Access** on the **🤖 AI** tab of the Statement page (no one by
 default).
 
 ## Read records in an automation or Developer tools → Actions

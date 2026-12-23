@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.13.0b3] - 2026-12-23
+
+### Changed
+- **The AI settings have their own tab.** The statement page has two tabs, **Statement** and **🤖 AI**. The AI tab holds the instructions for AI agents (with a larger text field) and, in its own **Access** card, the switch that lets agents change them and the users who may use the tools. The page remembers the last tab.
+
 ## [0.13.0b2] - 2026-12-23
 
 ### Added

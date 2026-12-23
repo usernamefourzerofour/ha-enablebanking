@@ -5,6 +5,12 @@
 const TEXT = {
   en: {
     title: "Statement",
+    tabStatement: "Statement",
+    tabAi: "AI",
+    aiInstructions: "Instructions",
+    aiAccess: "Access",
+    aiLoading: "Loading …",
+    aiUnavailable: "The AI settings could not be loaded.",
     accounts: "Accounts",
     allAccounts: "All accounts",
     nAccounts: (n) => `${n} accounts`,
@@ -67,6 +73,12 @@ const TEXT = {
   },
   da: {
     title: "Kontoudtog",
+    tabStatement: "Kontoudtog",
+    tabAi: "AI",
+    aiInstructions: "Instrukser",
+    aiAccess: "Adgang",
+    aiLoading: "Henter …",
+    aiUnavailable: "AI-indstillingerne kunne ikke hentes.",
     accounts: "Konti",
     allAccounts: "Alle konti",
     nAccounts: (n) => `${n} konti`,
@@ -130,6 +142,7 @@ const TEXT = {
 };
 
 const STORAGE_KEY = "enablebanking-statement-accounts";
+const TAB_KEY = "enablebanking-statement-tab";
 const PRESETS = ["month", "last3", "year", "lastYear", "all", "custom"];
 
 function iso(d) {
@@ -177,6 +190,12 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._ai = null; // { text, updated }
     this._aiDraft = "";
     this._aiOpen = false;
+    this._aiFailed = false;
+    try {
+      this._tab = window.localStorage.getItem(TAB_KEY) === "ai" ? "ai" : "statement";
+    } catch (_err) {
+      this._tab = "statement";
+    }
     this._aiStatus = "";
   }
 
@@ -283,8 +302,10 @@ class EnableBankingStatementPanel extends HTMLElement {
       this._ai = await this._hass.callWS({ type: "enablebanking/statement/instructions" });
       this._aiDraft = this._ai.text || "";
       this._aiOpen = !this._ai.text ? false : this._aiOpen;
+      this._aiFailed = false;
     } catch (_err) {
-      this._ai = null; // an older backend: hide the card
+      this._ai = null;
+      this._aiFailed = true;
     }
     this._render();
   }
@@ -305,47 +326,63 @@ class EnableBankingStatementPanel extends HTMLElement {
     this._render();
   }
 
-  _instructionsHtml() {
+  _aiTabHtml() {
     const t = this._t;
-    if (!this._ai) return "";
+    if (!this._ai) {
+      return `<div class="card muted">${escapeHtml(this._aiFailed ? t.aiUnavailable : t.aiLoading)}</div>`;
+    }
     const changed = this._aiDraft.trim() !== (this._ai.text || "");
     const by = this._ai.updated_by === "agent" ? t.aiByAgent : t.aiByUser;
     const updated = this._ai.updated
       ? `${t.aiUpdated} ${new Intl.DateTimeFormat(this._locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(this._ai.updated))}, ${by}`
       : "";
     const agentChanged = this._ai.updated_by === "agent";
-    return `
-      <div class="card ai">
-        <details class="ai-details"${this._aiOpen ? " open" : ""}>
-          <summary class="ai-summary">🤖 ${escapeHtml(t.aiTitle)}</summary>
-          <p class="muted small">${escapeHtml(t.aiHelp)}</p>
-          <textarea id="ai-draft" maxlength="10000" rows="8" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
-          <div class="editor-buttons">
-            <span class="small${agentChanged && !this._aiStatus ? " warn" : " muted"}" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
-            <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>
-          </div>
-          ${this._ai.has_previous ? `<button class="text" data-action="ai-restore">${escapeHtml(t.aiRestore)}</button>` : ""}
-          <label class="check ai-allow">
-            <input type="checkbox" id="ai-allow"${this._ai.allow_agent_edit ? " checked" : ""} />
-            <span class="check-text">
-              <span>${escapeHtml(t.aiAllow)}</span>
-              <span class="sub">${escapeHtml(t.aiAllowHelp)}</span>
-            </span>
-          </label>
-          <p><b>${escapeHtml(t.aiUsers)}</b></p>
-          <p class="muted small">${escapeHtml(t.aiUsersHelp)}</p>
-          ${
-            (this._ai.user_options || [])
-              .map(
-                (user) => `<label class="check ai-allow">
+    const users =
+      (this._ai.user_options || [])
+        .map(
+          (user) => `<label class="check ai-allow">
             <input type="checkbox" data-ai-user="${escapeHtml(user.id)}"${(this._ai.users || []).includes(user.id) ? " checked" : ""} />
             <span class="check-text"><span>${escapeHtml(user.name)}</span></span>
           </label>`
-              )
-              .join("") || `<p class="muted small">${escapeHtml(t.aiNoUsers)}</p>`
-          }
-        </details>
+        )
+        .join("") || `<p class="muted small">${escapeHtml(t.aiNoUsers)}</p>`;
+    return `
+      <div class="card ai">
+        <h2 class="ai-heading">🤖 ${escapeHtml(t.aiTitle)}</h2>
+        <p class="muted small">${escapeHtml(t.aiHelp)}</p>
+        <textarea id="ai-draft" maxlength="10000" rows="14" placeholder="${escapeHtml(t.aiPlaceholder)}">${escapeHtml(this._aiDraft)}</textarea>
+        <div class="editor-buttons">
+          <span class="small${agentChanged && !this._aiStatus ? " warn" : " muted"}" id="ai-status">${escapeHtml(this._aiStatus || updated)}</span>
+          <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>
+        </div>
+        ${this._ai.has_previous ? `<button class="text" data-action="ai-restore">${escapeHtml(t.aiRestore)}</button>` : ""}
+      </div>
+      <div class="card ai">
+        <h2 class="ai-heading">${escapeHtml(t.aiAccess)}</h2>
+        <label class="check ai-allow first">
+          <input type="checkbox" id="ai-allow"${this._ai.allow_agent_edit ? " checked" : ""} />
+          <span class="check-text">
+            <span>${escapeHtml(t.aiAllow)}</span>
+            <span class="sub">${escapeHtml(t.aiAllowHelp)}</span>
+          </span>
+        </label>
+        <p class="ai-subheading"><b>${escapeHtml(t.aiUsers)}</b></p>
+        <p class="muted small">${escapeHtml(t.aiUsersHelp)}</p>
+        ${users}
       </div>`;
+  }
+
+  _tabsHtml() {
+    const t = this._t;
+    return [
+      ["statement", t.tabStatement],
+      ["ai", `🤖 ${t.tabAi}`],
+    ]
+      .map(
+        ([id, label]) =>
+          `<button class="tab${this._tab === id ? " active" : ""}" data-tab="${id}" role="tab" aria-selected="${this._tab === id}">${escapeHtml(label)}</button>`
+      )
+      .join("");
   }
 
   async _loadAccounts() {
@@ -466,6 +503,7 @@ class EnableBankingStatementPanel extends HTMLElement {
           <span class="menu"></span>
           <div class="title">${escapeHtml(this._t.title)}</div>
         </div>
+        <nav class="tabs" role="tablist"></nav>
         <div class="content"></div>`;
       const menu = document.createElement("ha-menu-button");
       menu.hass = this._hass;
@@ -476,7 +514,18 @@ class EnableBankingStatementPanel extends HTMLElement {
       this.shadowRoot.addEventListener("change", (ev) => this._onChange(ev));
       this.shadowRoot.addEventListener("input", (ev) => this._onInput(ev));
     }
+    this.shadowRoot.querySelector(".tabs").innerHTML = this._tabsHtml();
+    // Keep the cursor in the AI text when something re-renders while typing.
+    const active = this.shadowRoot.activeElement;
+    const keep = active?.id === "ai-draft" ? [active.selectionStart, active.selectionEnd] : null;
     this.shadowRoot.querySelector(".content").innerHTML = this._contentHtml();
+    if (keep) {
+      const ai = this.shadowRoot.querySelector("#ai-draft");
+      if (ai) {
+        ai.focus();
+        ai.setSelectionRange(...keep);
+      }
+    }
     const draft = this.shadowRoot.querySelector("#note-draft");
     if (draft && this._focusNote) {
       draft.focus();
@@ -493,6 +542,7 @@ class EnableBankingStatementPanel extends HTMLElement {
 
   _contentHtml() {
     const t = this._t;
+    if (this._tab === "ai") return this._aiTabHtml();
     if (this._accounts === null) return `<div class="card muted">…</div>`;
     const error = this._error ? `<div class="card error">${escapeHtml(this._error)}</div>` : "";
     if (!this._usable.length) {
@@ -501,7 +551,7 @@ class EnableBankingStatementPanel extends HTMLElement {
     const chosen = this._chosen;
     return `${this._accountsHtml(chosen)}${error}${
       chosen.length ? this._statementHtml(chosen) : `<div class="card muted">${escapeHtml(t.noneSelected)}</div>`
-    }${this._instructionsHtml()}`;
+    }`;
   }
 
   _accountsHtml(chosen) {
@@ -748,6 +798,17 @@ class EnableBankingStatementPanel extends HTMLElement {
   }
 
   _onClick(ev) {
+    const tab = ev.target.closest("[data-tab]");
+    if (tab) {
+      this._tab = tab.dataset.tab;
+      try {
+        window.localStorage.setItem(TAB_KEY, this._tab);
+      } catch (_err) {
+        // Remembering the tab is only a convenience.
+      }
+      this._render();
+      return;
+    }
     const summary = ev.target.closest("summary");
     if (summary) {
       // Track open/closed ourselves; re-rendering would otherwise reset it.
@@ -1013,6 +1074,20 @@ const STYLE = `
   button.text.danger { color: var(--error-color, #db4437); }
   .warn { color: var(--warning-color, #f57c00); }
   .ai-allow { margin-top: 12px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08)); padding: 12px 0 0; }
+  .tabs {
+    display: flex; gap: 4px; padding: 8px 12px;
+    background: var(--card-background-color, #fff);
+    border-bottom: 1px solid var(--divider-color, rgba(0,0,0,.12));
+    position: sticky; top: var(--header-height, 56px); z-index: 1;
+  }
+  .tab {
+    border: none; background: transparent; color: var(--primary-text-color);
+    font: inherit; font-size: 15px; padding: 8px 16px; border-radius: 18px; cursor: pointer;
+  }
+  .tab.active { background: var(--primary-color); color: var(--text-primary-color, #fff); }
+  .ai-heading { font-size: 18px; font-weight: 500; margin: 0 0 8px; }
+  .ai-subheading { margin: 16px 0 4px; }
+  .ai-allow.first { margin-top: 0; padding-top: 0; border-top: none; }
   .ai-summary { cursor: pointer; font-weight: 500; font-size: 15px; list-style: none; }
   .ai-summary::-webkit-details-marker { display: none; }
   .ai textarea {
