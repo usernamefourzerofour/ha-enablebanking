@@ -15,6 +15,7 @@ from custom_components.enablebanking.config_flow import EnableBankingConfigFlow
 from custom_components.enablebanking.coordinator import EnableBankingCoordinator
 from custom_components.enablebanking.errors import EnableBankingAuthenticationError
 from custom_components.enablebanking.models import BalancesResult
+from custom_components.enablebanking.services import register_transaction_service
 from custom_components.enablebanking.transaction_services import async_register_transaction_services
 from custom_components.enablebanking.transactions import (
     CONF_HISTORY_DAYS,
@@ -139,6 +140,26 @@ async def test_non_admin_cannot_read_or_export(hass, bank_entry, hass_read_only_
                 return_response=True,
                 context=Context(user_id=hass_read_only_user.id),
             )
+
+
+async def test_live_query_is_admin_only(hass, bank_entry, hass_read_only_user, hass_admin_user):
+    register_transaction_service(hass)
+    call = ("enablebanking", "get_transactions", {"entity_id": "sensor.balance"})
+    with pytest.raises(Unauthorized):
+        await hass.services.async_call(
+            *call,
+            blocking=True,
+            return_response=True,
+            context=Context(user_id=hass_read_only_user.id),
+        )
+    # An administrator, and Home Assistant itself, get past the check: the
+    # refusal is about the sensor, which does not exist here.
+    for context in (Context(user_id=hass_admin_user.id), Context()):
+        with pytest.raises(ServiceValidationError, match="not an Enable Banking balance sensor"):
+            await hass.services.async_call(
+                *call, blocking=True, return_response=True, context=context
+            )
+    bank_entry.runtime_data.client.async_get_transactions.assert_not_called()
 
 
 async def test_unload_removes_services_last_entry_and_remove_deletes_archive(hass, bank_entry):

@@ -15,6 +15,7 @@ from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, Supp
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -59,7 +60,9 @@ def register_transaction_service(hass: HomeAssistant) -> None:
     async def _handle(call: ServiceCall) -> ServiceResponse:
         return await _async_get_transactions(hass, call)
 
-    hass.services.async_register(
+    # Fork: admin only, like the other actions that return transactions.
+    async_register_admin_service(
+        hass,
         DOMAIN,
         SERVICE_GET_TRANSACTIONS,
         _handle,

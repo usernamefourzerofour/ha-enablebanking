@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.13.0b3] - 2026-12-25
+
+### Security
+- **`enablebanking.get_transactions` now requires an administrator**, like `get_archived_transactions` and `export_transactions`. Before, every Home Assistant user could fetch transactions with it. Automations still work. A script or dashboard button that a user without administrator rights starts is refused.
+
 ## [0.13.0b2] - 2026-12-23
 
 ### Added

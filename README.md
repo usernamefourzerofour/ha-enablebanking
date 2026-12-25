@@ -162,7 +162,7 @@ It is meant for debugging a freshly added bank. Each call spends real PSD2 quota
 
 ### Fetching transactions
 
-`enablebanking.get_transactions` returns the transactions of one account as an action response. It does not create entities and never runs on its own, so it costs nothing until you call it.
+`enablebanking.get_transactions` returns the transactions of one account as an action response. It does not create entities and never runs on its own, so it costs nothing until you call it. It requires an administrator; automations can also use it.
 
 | Field | Required | Notes |
 |-------|----------|-------|
