@@ -141,7 +141,6 @@ class GetInstructionsTool(llm.Tool):
                 "instructions": instructions.text or NO_INSTRUCTIONS,
                 "written_by_user": bool(instructions.text),
                 "last_changed_by": instructions.updated_by,
-                "agents_may_change": instructions.allow_agent_edit,
                 "updated": instructions.updated,
                 "today": dt_util.now().date().isoformat(),
                 "safety": SAFETY_NOTE,
@@ -150,7 +149,7 @@ class GetInstructionsTool(llm.Tool):
 
 
 class SetInstructionsTool(llm.Tool):
-    """Replace the standing instructions; offered only when the user allowed it."""
+    """Replace the standing instructions."""
 
     name = "bank_statements_set_instructions"
     title = "Change the user's instructions"
@@ -179,11 +178,6 @@ class SetInstructionsTool(llm.Tool):
         previous = instructions.text
         try:
             await instructions.async_set(tool_input.tool_args["text"], by=BY_AGENT)
-        except PermissionError as err:
-            raise HomeAssistantError(
-                "The user has not allowed agents to change their instructions. They can "
-                "turn it on under Statement (Kontoudtog) in the Home Assistant sidebar."
-            ) from err
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
         return llm.ToolResult(
@@ -400,17 +394,13 @@ class BankStatementsAPI(llm.API):
         super().__init__(hass=hass, id=API_ID, name=API_NAME, **admin)
 
     async def async_get_api_instance(self, llm_context: llm.LLMContext) -> llm.APIInstance:
-        # The write tool only exists while the user allows it, so an agent cannot
-        # even try otherwise.
-        instructions = await async_get_instructions(self.hass)
-        extra: list[llm.Tool] = [SetInstructionsTool()] if instructions.allow_agent_edit else []
         return llm.APIInstance(
             api=self,
             api_prompt=API_PROMPT,
             llm_context=llm_context,
             tools=[
                 GetInstructionsTool(),
-                *extra,
+                SetInstructionsTool(),
                 ListAccountsTool(),
                 GetTransactionsTool(),
                 SetNoteTool(),

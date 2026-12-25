@@ -1,11 +1,10 @@
 """The user's standing instructions for AI agents using the Bank Statements tools.
 
 Written by the user on the statement page and handed to agents by the
-bank_statements_get_instructions tool. Agents may change them only when the user
-has turned that on (``allow_agent_edit``, off by default): transaction texts come
-from banks and shops, and an agent that rewrites its own instructions could be
-steered by them. Every change keeps the previous version, and the page shows who
-made the last change and can restore the one before.
+bank_statements_get_instructions tool. Which agents may change
+them is chosen where the tools are given out (ha-mcp-access-control). Every
+change keeps the previous version, and the page shows who made the last change
+and can restore the one before.
 """
 
 from __future__ import annotations
@@ -29,7 +28,7 @@ _DATA = f"{DOMAIN}_agent_instructions"
 
 
 class AgentInstructions:
-    """One block of free text, who changed it last, earlier versions and a switch."""
+    """One block of free text, who changed it last, and earlier versions."""
 
     def __init__(self, hass: HomeAssistant) -> None:
         self._store: Store[dict[str, Any]] = Store(
@@ -38,7 +37,6 @@ class AgentInstructions:
         self.text = ""
         self.updated: str | None = None
         self.updated_by: str | None = None
-        self.allow_agent_edit = False
         # Earlier versions, newest last: {"text", "updated", "updated_by"}.
         self.history: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
@@ -53,7 +51,6 @@ class AgentInstructions:
         self.text = text
         self.updated = data.get("updated")
         self.updated_by = data.get("updated_by", BY_USER if text else None)
-        self.allow_agent_edit = bool(data.get("allow_agent_edit", False))
         history = data.get("history", [])
         self.history = (
             [h for h in history if isinstance(h, dict)] if isinstance(history, list) else []
@@ -64,7 +61,6 @@ class AgentInstructions:
             "text": self.text,
             "updated": self.updated,
             "updated_by": self.updated_by,
-            "allow_agent_edit": self.allow_agent_edit,
             "has_previous": bool(self.history),
         }
 
@@ -80,7 +76,6 @@ class AgentInstructions:
                 "text": self.text,
                 "updated": self.updated,
                 "updated_by": self.updated_by,
-                "allow_agent_edit": self.allow_agent_edit,
                 "history": self.history,
             }
         )
@@ -90,7 +85,6 @@ class AgentInstructions:
         self.text = state["text"]
         self.updated = state["updated"]
         self.updated_by = state["updated_by"]
-        self.allow_agent_edit = state["allow_agent_edit"]
         self.history = state["history"]
 
     async def async_set(self, text: str, by: str = BY_USER) -> None:
@@ -99,8 +93,6 @@ class AgentInstructions:
         if len(text) > MAX_INSTRUCTIONS_LENGTH:
             raise ValueError(f"Instructions can be at most {MAX_INSTRUCTIONS_LENGTH} characters")
         async with self._lock:
-            if by == BY_AGENT and not self.allow_agent_edit:
-                raise PermissionError("The user has not allowed agents to change instructions")
             state = self._state()
             if text == state["text"]:
                 return
@@ -128,12 +120,6 @@ class AgentInstructions:
                 updated=dt_util.utcnow().isoformat(),
                 updated_by=BY_USER,
             )
-            await self._commit(state)
-
-    async def async_set_allow_agent_edit(self, allow: bool) -> None:
-        async with self._lock:
-            state = self._state()
-            state["allow_agent_edit"] = bool(allow)
             await self._commit(state)
 
 

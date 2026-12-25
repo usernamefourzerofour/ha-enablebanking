@@ -3,6 +3,11 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.13.0b5] - 2026-12-25
+
+### Changed
+- The switch **Allow AI agents to change the instructions** is gone, and `bank_statements_set_instructions` is always among the tools. Choose who gets it in ha-mcp-access-control: a user with *Read only* does not, and neither does one whose tools you ticked one by one without it. **If the switch was off, check this before you update.** An administrator who connects an agent directly gets the tool; the MCP server's *Read-only* option leaves it out.
+
 ## [0.13.0b4] - 2026-12-25
 
 ### Changed

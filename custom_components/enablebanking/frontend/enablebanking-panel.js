@@ -46,9 +46,6 @@ const TEXT = {
     aiSaved: "Saved",
     aiUpdated: "Last changed",
     aiError: "Could not save the instructions",
-    aiAllow: "Allow AI agents to change the instructions",
-    aiAllowHelp:
-      "When on, connected agents get a tool to rewrite these instructions, but only when you ask them to in the conversation.",
     aiUsers: "Users with access",
     aiUsersHelp:
       "Only administrators can use the tools. To give them to another user, such as your AI agent's own, use the ha-mcp-access-control integration.",
@@ -107,9 +104,6 @@ const TEXT = {
     aiSaved: "Gemt",
     aiUpdated: "Sidst ændret",
     aiError: "Kunne ikke gemme instrukserne",
-    aiAllow: "Tillad AI-agenter at ændre instrukserne",
-    aiAllowHelp:
-      "Når den er slået til, får tilkoblede agenter et værktøj til at omskrive instrukserne, men kun når du beder om det i samtalen.",
     aiUsers: "Brugere med adgang",
     aiUsersHelp:
       "Kun administratorer kan bruge værktøjerne. Vil du give dem til en anden bruger, fx din AI-agents egen, så brug integrationen ha-mcp-access-control.",
@@ -323,13 +317,6 @@ class EnableBankingStatementPanel extends HTMLElement {
             <button class="filled" data-action="ai-save"${changed ? "" : " disabled"}>${escapeHtml(t.save)}</button>
           </div>
           ${this._ai.has_previous ? `<button class="text" data-action="ai-restore">${escapeHtml(t.aiRestore)}</button>` : ""}
-          <label class="check ai-allow">
-            <input type="checkbox" id="ai-allow"${this._ai.allow_agent_edit ? " checked" : ""} />
-            <span class="check-text">
-              <span>${escapeHtml(t.aiAllow)}</span>
-              <span class="sub">${escapeHtml(t.aiAllowHelp)}</span>
-            </span>
-          </label>
           <p><b>${escapeHtml(t.aiUsers)}</b></p>
           <p class="muted small">${escapeHtml(t.aiUsersHelp)}</p>
         </details>
@@ -773,10 +760,6 @@ class EnableBankingStatementPanel extends HTMLElement {
 
   _onChange(ev) {
     const target = ev.target;
-    if (target.id === "ai-allow") {
-      this._saveInstructions({ allow_agent_edit: target.checked });
-      return;
-    }
     if (target.dataset && target.dataset.account) {
       const key = target.dataset.account;
       if (key === "__all__") {
@@ -993,7 +976,6 @@ const STYLE = `
   button:disabled { opacity: .5; cursor: default; }
   button.text.danger { color: var(--error-color, #db4437); }
   .warn { color: var(--warning-color, #f57c00); }
-  .ai-allow { margin-top: 12px; border-top: 1px solid var(--divider-color, rgba(0,0,0,.08)); padding: 12px 0 0; }
   .ai-summary { cursor: pointer; font-weight: 500; font-size: 15px; list-style: none; }
   .ai-summary::-webkit-details-marker { display: none; }
   .ai textarea {

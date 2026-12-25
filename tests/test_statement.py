@@ -464,7 +464,7 @@ async def test_instructions_written_in_ui_and_read_by_agent(
     assert (await client.receive_json())["error"]["code"] == "invalid_format"
 
 
-async def test_agents_cannot_change_instructions(hass, bank_entry, hass_admin_user):
+async def test_instructions_come_first(hass, bank_entry, hass_admin_user):
     from homeassistant.core import Context
     from homeassistant.helpers import llm
 
@@ -484,7 +484,7 @@ async def test_agents_cannot_change_instructions(hass, bank_entry, hass_admin_us
     )
     names = [tool.name for tool in instance.tools]
     assert names[0] == "bank_statements_get_instructions"
-    assert not any("instruction" in n and n != "bank_statements_get_instructions" for n in names)
+    assert "bank_statements_set_instructions" in names
     assert "bank_statements_get_instructions" in instance.api_prompt
 
 
@@ -497,58 +497,12 @@ async def test_instructions_ws_requires_admin(hass, hass_ws_client, hass_admin_u
     assert (await client.receive_json())["error"]["code"] == "unauthorized"
 
 
-async def test_agents_change_instructions_only_when_allowed(
-    hass, hass_ws_client, bank_entry, hass_admin_user
-):
-    from homeassistant.core import Context
-    from homeassistant.exceptions import HomeAssistantError
-    from homeassistant.helpers import llm
-
-    from custom_components.enablebanking.llm_api import API_ID, SetInstructionsTool
-
-    async def tool_names():
-        instance = await llm.async_get_api(
-            hass,
-            API_ID,
-            llm.LLMContext(
-                platform="mcp_server",
-                context=Context(user_id=hass_admin_user.id),
-                language="da",
-                assistant="conversation",
-                device_id=None,
-            ),
-        )
-        return [t.name for t in instance.tools]
-
+async def test_agents_change_instructions(hass, hass_ws_client, bank_entry, hass_admin_user):
     client = await hass_ws_client(hass)
     await client.send_json(
         {"id": 1, "type": "enablebanking/statement/instructions/set", "text": "Version 1"}
     )
     assert (await client.receive_json())["result"]["updated_by"] == "user"
-
-    # Off by default: the agent does not even get the tool, and a direct call is refused.
-    await _call(hass, "bank_statements_get_instructions", {}, hass_admin_user.id)
-    assert "bank_statements_set_instructions" not in await tool_names()
-    tool = SetInstructionsTool()
-    with pytest.raises(HomeAssistantError, match="not allowed"):
-        await tool.async_call(
-            hass,
-            llm.ToolInput(tool_name=tool.name, tool_args={"text": "hacked"}),
-            llm.LLMContext(
-                platform="mcp_server",
-                context=Context(),
-                language="da",
-                assistant="conversation",
-                device_id=None,
-            ),
-        )
-
-    await client.send_json(
-        {"id": 2, "type": "enablebanking/statement/instructions/set", "allow_agent_edit": True}
-    )
-    state = (await client.receive_json())["result"]
-    assert state["allow_agent_edit"] is True and state["text"] == "Version 1"
-    assert "bank_statements_set_instructions" in await tool_names()
 
     changed = await _call(
         hass, "bank_statements_set_instructions", {"text": "Version 2"}, hass_admin_user.id
@@ -580,7 +534,6 @@ async def test_instruction_history_is_capped_and_survives_reload(hass):
     reloaded = AgentInstructions(hass)
     await reloaded.async_load()
     assert reloaded.text == "v14" and len(reloaded.history) == 10
-    assert reloaded.allow_agent_edit is False
 
 
 async def test_llm_api_requires_an_administrator(hass, bank_entry, hass_read_only_user):

@@ -420,7 +420,6 @@ async def ws_get_instructions(
     {
         vol.Required("type"): f"{DOMAIN}/statement/instructions/set",
         vol.Optional("text"): str,
-        vol.Optional("allow_agent_edit"): bool,
         vol.Optional("restore_previous"): bool,
     }
 )
@@ -428,11 +427,9 @@ async def ws_get_instructions(
 async def ws_set_instructions(
     hass: HomeAssistant, connection: ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Save the text, switch agent editing on or off, or go back one version."""
+    """Save the text, or go back one version."""
     instructions = await async_get_instructions(hass)
     try:
-        if "allow_agent_edit" in msg:
-            await instructions.async_set_allow_agent_edit(msg["allow_agent_edit"])
         if msg.get("restore_previous"):
             await instructions.async_restore_previous()
         elif "text" in msg:
