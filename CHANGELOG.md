@@ -3,6 +3,12 @@
 Releases up to and including 0.6.11 are described in the
 [GitHub release notes](https://github.com/SurfHost/ha-enablebanking/releases).
 
+## [0.13.0b4] - 2026-12-25
+
+### Changed
+- **The MCP tools are only for administrators again.** The list of users on the Statement page is gone. To give the tools to another user, such as your AI agent's own, use [ha-mcp-access-control](https://github.com/usernamefourzerofour/ha-mcp-access-control): select it instead of Bank Statements in the options of the MCP server, and give the user access on its page **before you update**. Users you had chosen lose access otherwise.
+- If Bank Statements is selected directly in the MCP server or in a conversation agent, Home Assistant refuses every user who is not an administrator, also for the other tools selected there. Requests without a user, such as those from a voice satellite, are refused too.
+
 ## [0.13.0b3] - 2026-12-25
 
 ### Security

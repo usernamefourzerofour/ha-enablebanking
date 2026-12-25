@@ -51,8 +51,7 @@ const TEXT = {
       "When on, connected agents get a tool to rewrite these instructions, but only when you ask them to in the conversation.",
     aiUsers: "Users with access",
     aiUsersHelp:
-      "Administrators can always use the tools. Choose the other users who can, such as your AI agent's own user. They cannot open this page.",
-    aiNoUsers: "There are no other users. Add one under Settings → People.",
+      "Only administrators can use the tools. To give them to another user, such as your AI agent's own, use the ha-mcp-access-control integration.",
     aiByAgent: "changed by an AI agent",
     aiByUser: "changed by you",
     aiRestore: "Restore previous version",
@@ -113,8 +112,7 @@ const TEXT = {
       "Når den er slået til, får tilkoblede agenter et værktøj til at omskrive instrukserne, men kun når du beder om det i samtalen.",
     aiUsers: "Brugere med adgang",
     aiUsersHelp:
-      "Administratorer kan altid bruge værktøjerne. Vælg de andre brugere, der må, fx din AI-agents egen bruger. De kan ikke åbne denne side.",
-    aiNoUsers: "Der er ingen andre brugere. Opret en under Indstillinger → Personer.",
+      "Kun administratorer kan bruge værktøjerne. Vil du give dem til en anden bruger, fx din AI-agents egen, så brug integrationen ha-mcp-access-control.",
     aiByAgent: "ændret af en AI-agent",
     aiByUser: "ændret af dig",
     aiRestore: "Gendan forrige version",
@@ -334,16 +332,6 @@ class EnableBankingStatementPanel extends HTMLElement {
           </label>
           <p><b>${escapeHtml(t.aiUsers)}</b></p>
           <p class="muted small">${escapeHtml(t.aiUsersHelp)}</p>
-          ${
-            (this._ai.user_options || [])
-              .map(
-                (user) => `<label class="check ai-allow">
-            <input type="checkbox" data-ai-user="${escapeHtml(user.id)}"${(this._ai.users || []).includes(user.id) ? " checked" : ""} />
-            <span class="check-text"><span>${escapeHtml(user.name)}</span></span>
-          </label>`
-              )
-              .join("") || `<p class="muted small">${escapeHtml(t.aiNoUsers)}</p>`
-          }
         </details>
       </div>`;
   }
@@ -787,13 +775,6 @@ class EnableBankingStatementPanel extends HTMLElement {
     const target = ev.target;
     if (target.id === "ai-allow") {
       this._saveInstructions({ allow_agent_edit: target.checked });
-      return;
-    }
-    if (target.dataset && target.dataset.aiUser) {
-      const boxes = [...this.shadowRoot.querySelectorAll("[data-ai-user]")];
-      this._saveInstructions({
-        users: boxes.filter((box) => box.checked).map((box) => box.dataset.aiUser),
-      });
       return;
     }
     if (target.dataset && target.dataset.account) {

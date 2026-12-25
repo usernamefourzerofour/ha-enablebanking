@@ -9,6 +9,7 @@ administrator, because transactions are private.
 
 from __future__ import annotations
 
+from dataclasses import fields
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -63,16 +64,25 @@ NO_INSTRUCTIONS = (
 )
 
 
+# Home Assistant versions without this cannot require an administrator for a set of
+# tools, so the tools do it themselves.
+_API_REQUIRES_ADMIN = "requires_admin" in {field.name for field in fields(llm.API)}
+
+
 async def _require_admin(hass: HomeAssistant, llm_context: llm.LLMContext) -> None:
-    """Transactions are private: only administrators and the users chosen on the page."""
+    """Transactions are private: only administrators, on versions where the API cannot say so.
+
+    Otherwise Home Assistant refuses everyone else, and an integration that hands the
+    tools to another user, such as ha-mcp-access-control, checks that user's access.
+    """
+    if _API_REQUIRES_ADMIN:
+        return
     user_id = llm_context.context.user_id if llm_context.context else None
     if user_id is None:
         return  # Home Assistant itself (automations, scripts)
     user = await hass.auth.async_get_user(user_id)
-    if not (await async_get_instructions(hass)).may_use(user):
-        raise HomeAssistantError(
-            "Bank Statements tools require an administrator, or a user chosen on the Statement page"
-        )
+    if user is None or not user.is_active or not user.is_admin:
+        raise HomeAssistantError("Bank Statements tools require an administrator")
 
 
 def _accounts(hass: HomeAssistant) -> list[dict[str, Any]]:
@@ -386,7 +396,8 @@ class BankStatementsAPI(llm.API):
     """The Bank Statements tools as one LLM API."""
 
     def __init__(self, hass: HomeAssistant) -> None:
-        super().__init__(hass=hass, id=API_ID, name=API_NAME)
+        admin: dict[str, Any] = {"requires_admin": True} if _API_REQUIRES_ADMIN else {}
+        super().__init__(hass=hass, id=API_ID, name=API_NAME, **admin)
 
     async def async_get_api_instance(self, llm_context: llm.LLMContext) -> llm.APIInstance:
         # The write tool only exists while the user allows it, so an agent cannot

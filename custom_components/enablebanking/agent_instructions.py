@@ -14,7 +14,6 @@ import asyncio
 from copy import deepcopy
 from typing import Any
 
-from homeassistant.auth.models import User
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -40,8 +39,6 @@ class AgentInstructions:
         self.updated: str | None = None
         self.updated_by: str | None = None
         self.allow_agent_edit = False
-        # Ids of the users who may use the tools without being administrator.
-        self.users: list[str] = []
         # Earlier versions, newest last: {"text", "updated", "updated_by"}.
         self.history: list[dict[str, Any]] = []
         self._lock = asyncio.Lock()
@@ -57,8 +54,6 @@ class AgentInstructions:
         self.updated = data.get("updated")
         self.updated_by = data.get("updated_by", BY_USER if text else None)
         self.allow_agent_edit = bool(data.get("allow_agent_edit", False))
-        users = data.get("users", [])
-        self.users = [u for u in users if isinstance(u, str)] if isinstance(users, list) else []
         history = data.get("history", [])
         self.history = (
             [h for h in history if isinstance(h, dict)] if isinstance(history, list) else []
@@ -70,7 +65,6 @@ class AgentInstructions:
             "updated": self.updated,
             "updated_by": self.updated_by,
             "allow_agent_edit": self.allow_agent_edit,
-            "users": list(self.users),
             "has_previous": bool(self.history),
         }
 
@@ -87,7 +81,6 @@ class AgentInstructions:
                 "updated": self.updated,
                 "updated_by": self.updated_by,
                 "allow_agent_edit": self.allow_agent_edit,
-                "users": self.users,
                 "history": self.history,
             }
         )
@@ -98,7 +91,6 @@ class AgentInstructions:
         self.updated = state["updated"]
         self.updated_by = state["updated_by"]
         self.allow_agent_edit = state["allow_agent_edit"]
-        self.users = state["users"]
         self.history = state["history"]
 
     async def async_set(self, text: str, by: str = BY_USER) -> None:
@@ -138,17 +130,6 @@ class AgentInstructions:
             )
             await self._commit(state)
 
-    def may_use(self, user: User | None) -> bool:
-        """Administrators, and the users the owner has chosen for AI agents."""
-        return user is not None and user.is_active and (user.is_admin or user.id in self.users)
-
-    async def async_set_users(self, users: list[str]) -> None:
-        """Choose who may use the tools besides administrators (never an agent's choice)."""
-        async with self._lock:
-            state = self._state()
-            state["users"] = sorted(set(users))
-            await self._commit(state)
-
     async def async_set_allow_agent_edit(self, allow: bool) -> None:
         async with self._lock:
             state = self._state()
@@ -164,24 +145,3 @@ async def async_get_instructions(hass: HomeAssistant) -> AgentInstructions:
         await instructions.async_load()
         instructions = hass.data.setdefault(_DATA, instructions)
     return instructions
-
-
-async def async_user_options(hass: HomeAssistant) -> dict[str, str]:
-    """The users who need permission, by id: all but administrators."""
-    names = {
-        user.id: user.name or user.id
-        for user in await hass.auth.async_get_users()
-        if user.is_active and not user.system_generated and not user.is_admin
-    }
-    return dict(sorted(names.items(), key=lambda item: item[1].casefold()))
-
-
-async def async_panel_state(hass: HomeAssistant, instructions: AgentInstructions) -> dict[str, Any]:
-    """What the panel shows: the instructions, and the users to choose between."""
-    return {
-        **instructions.as_dict(),
-        "user_options": [
-            {"id": user_id, "name": name}
-            for user_id, name in (await async_user_options(hass)).items()
-        ],
-    }

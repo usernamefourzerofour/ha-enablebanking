@@ -24,7 +24,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .agent_instructions import async_get_instructions, async_panel_state
+from .agent_instructions import async_get_instructions
 from .const import DOMAIN
 from .coordinator import EnableBankingConfigEntry, EnableBankingCoordinator
 from .entity import account_unique_id
@@ -412,7 +412,7 @@ async def ws_get_instructions(
 ) -> None:
     """The user's standing instructions for AI agents, and who changed them last."""
     instructions = await async_get_instructions(hass)
-    connection.send_result(msg["id"], await async_panel_state(hass, instructions))
+    connection.send_result(msg["id"], instructions.as_dict())
 
 
 @require_admin
@@ -421,7 +421,6 @@ async def ws_get_instructions(
         vol.Required("type"): f"{DOMAIN}/statement/instructions/set",
         vol.Optional("text"): str,
         vol.Optional("allow_agent_edit"): bool,
-        vol.Optional("users"): [str],
         vol.Optional("restore_previous"): bool,
     }
 )
@@ -434,8 +433,6 @@ async def ws_set_instructions(
     try:
         if "allow_agent_edit" in msg:
             await instructions.async_set_allow_agent_edit(msg["allow_agent_edit"])
-        if "users" in msg:
-            await instructions.async_set_users(msg["users"])
         if msg.get("restore_previous"):
             await instructions.async_restore_previous()
         elif "text" in msg:
@@ -446,4 +443,4 @@ async def ws_set_instructions(
     except OSError:
         connection.send_error(msg["id"], "home_assistant_error", "Could not save")
         return
-    connection.send_result(msg["id"], await async_panel_state(hass, instructions))
+    connection.send_result(msg["id"], instructions.as_dict())

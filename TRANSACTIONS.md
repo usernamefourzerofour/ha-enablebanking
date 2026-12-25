@@ -83,9 +83,13 @@ not load prompts by themselves, which is why it is a tool.
 To use them from an MCP client such as Claude, open **Settings → Devices &
 services → Model Context Protocol Server → Configure** and tick **Bank
 Statements** (or expose all LLM APIs). The tools read the local archive only, so
-they never call the bank. They answer administrators, and the other users you
-choose under **Instructions for AI agents** on the Statement page (no one by
-default).
+they never call the bank. They are only for administrators, and Home Assistant
+2026.11 and later refuse every other user for all the tools selected there.
+
+To give the tools to another user, such as your AI agent's own, use
+[ha-mcp-access-control](https://github.com/usernamefourzerofour/ha-mcp-access-control):
+tick that integration instead of Bank Statements, and give the user access on its
+page.
 
 ## Read records in an automation or Developer tools → Actions
 

@@ -404,15 +404,20 @@ async def test_llm_tools_list_read_and_note(hass, bank_entry, hass_admin_user):
             hass,
             "bank_statements_get_transactions",
             {"date_from": "2026-11-01", "date_to": "2026-11-30", "search": "bilka"},
+            hass_admin_user.id,
         )
         assert none.data["count"] == 0
 
 
 async def test_llm_tools_refuse_non_admins_and_unknown_records(
-    hass, bank_entry, hass_read_only_user
+    hass, bank_entry, hass_read_only_user, monkeypatch
 ):
+    """The tools refuse others themselves where the API cannot require an administrator."""
     from homeassistant.exceptions import HomeAssistantError
 
+    from custom_components.enablebanking import llm_api
+
+    monkeypatch.setattr(llm_api, "_API_REQUIRES_ADMIN", False)
     with pytest.raises(HomeAssistantError, match="administrator"):
         await _call(hass, "bank_statements_list_accounts", {}, hass_read_only_user.id)
     with pytest.raises(HomeAssistantError, match="No such transaction"):
@@ -459,7 +464,7 @@ async def test_instructions_written_in_ui_and_read_by_agent(
     assert (await client.receive_json())["error"]["code"] == "invalid_format"
 
 
-async def test_agents_cannot_change_instructions(hass, bank_entry):
+async def test_agents_cannot_change_instructions(hass, bank_entry, hass_admin_user):
     from homeassistant.core import Context
     from homeassistant.helpers import llm
 
@@ -471,7 +476,7 @@ async def test_agents_cannot_change_instructions(hass, bank_entry):
         API_ID,
         llm.LLMContext(
             platform="mcp_server",
-            context=Context(),
+            context=Context(user_id=hass_admin_user.id),
             language="da",
             assistant="conversation",
             device_id=None,
@@ -507,7 +512,7 @@ async def test_agents_change_instructions_only_when_allowed(
             API_ID,
             llm.LLMContext(
                 platform="mcp_server",
-                context=Context(),
+                context=Context(user_id=hass_admin_user.id),
                 language="da",
                 assistant="conversation",
                 device_id=None,
@@ -578,34 +583,32 @@ async def test_instruction_history_is_capped_and_survives_reload(hass):
     assert reloaded.allow_agent_edit is False
 
 
-async def test_llm_tools_allow_chosen_users(hass, bank_entry, hass_ws_client, hass_read_only_user):
-    """A user chosen on the page can use the tools; others and the page stay admin-only."""
-    from homeassistant.exceptions import HomeAssistantError
+async def test_llm_api_requires_an_administrator(hass, bank_entry, hass_read_only_user):
+    """Home Assistant refuses others; an integration that checks the user can pass tools on."""
+    from homeassistant.core import Context
+    from homeassistant.exceptions import Unauthorized
+    from homeassistant.helpers import llm
 
-    from custom_components.enablebanking.statement import ws_set_instructions
+    from custom_components.enablebanking import llm_api
 
-    websocket_api.async_register_command(hass, ws_set_instructions)
-    client = await hass_ws_client(hass)
-    user_id = hass_read_only_user.id
+    if not llm_api._API_REQUIRES_ADMIN:
+        pytest.skip("this Home Assistant cannot require it")
+    for user_id in (hass_read_only_user.id, None):
+        with pytest.raises(Unauthorized):
+            await _call(hass, "bank_statements_list_accounts", {}, user_id)
+    context = llm.LLMContext("test", Context(user_id=hass_read_only_user.id), "en", None, None)
+    instance = await llm_api.BankStatementsAPI(hass).async_get_api_instance(context)
+    tool = next(t for t in instance.tools if t.name == "bank_statements_list_accounts")
+    result = await tool.async_call(hass, llm.ToolInput(tool.name, {}), context)
+    assert result.data["accounts"]
 
-    async def choose(users):
-        await client.send_json_auto_id(
-            {
-                "type": "enablebanking/statement/instructions/set",
-                "users": users,
-                "allow_agent_edit": True,
-            }
-        )
-        return (await client.receive_json())["result"]
 
-    state = await choose([user_id])
-    assert state["users"] == [user_id]
-    assert user_id in [option["id"] for option in state["user_options"]]
-    await _call(hass, "bank_statements_list_accounts", {}, user_id)
-    await _call(hass, "bank_statements_set_instructions", {"text": "Be brief."}, user_id)
-    read = await _call(hass, "bank_statements_get_instructions", {}, user_id)
-    assert read.data["instructions"] == "Be brief."
+async def test_users_chosen_in_an_earlier_version_are_dropped(hass):
+    from custom_components.enablebanking.agent_instructions import AgentInstructions
 
-    await choose([])
-    with pytest.raises(HomeAssistantError, match="administrator"):
-        await _call(hass, "bank_statements_list_accounts", {}, user_id)
+    instructions = AgentInstructions(hass)
+    await instructions._store.async_save({**instructions._state(), "text": "Hi", "users": ["x"]})
+    await instructions.async_load()
+    assert instructions.text == "Hi"
+    await instructions.async_set("Hello")
+    assert "users" not in await instructions._store.async_load()
